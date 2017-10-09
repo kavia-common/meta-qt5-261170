@@ -4,7 +4,7 @@ DEPENDS += "qtbase qtdeclarative"
 
 inherit bluetooth
 
-PACKAGECONFIG ??= "${@base_contains('DISTRO_FEATURES', 'bluetooth', 'bluez', '', d)}"
+PACKAGECONFIG ??= "${@bb.utils.contains('DISTRO_FEATURES', 'bluetooth', 'bluez', '', d)}"
 PACKAGECONFIG[bluez] = "CONFIG+=OE_BLUEZ_ENABLED,,${BLUEZ}"
 
 EXTRA_QMAKEVARS_PRE += "${EXTRA_OECONF}"
