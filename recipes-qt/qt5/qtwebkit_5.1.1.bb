@@ -6,6 +6,7 @@ LIC_FILES_CHKSUM = "file://LICENSE.LGPL;md5=4193e7f1d47a858f6b7c0f1ee66161de \
 
 SRCREV = "${AUTOREV}"
 SRC_URI += "git://${RDK_GIT}/rdk/components/opensource/qt5_1/generic;protocol=${RDK_GIT_PROTOCOL};branch=${RDK_GIT_BRANCH}"
+SRC_URI += "file://qt_web_kit_change_icu.patch"
 
 S = "${WORKDIR}/git/source/qtwebkit"
 
