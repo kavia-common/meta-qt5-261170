@@ -2,7 +2,7 @@ require qt5.inc
 
 DEPENDS += "qtbase qtdeclarative udev gconf"
 
-inherit bluetooth
+inherit ${@bb.utils.contains('DISTRO_CODENAME', 'morty', 'bluetooth', '', d)}
 
 PACKAGECONFIG ??= "${@bb.utils.contains('DISTRO_FEATURES', 'bluetooth', 'bluez', '', d)}"
 PACKAGECONFIG[bluez] = "CONFIG+=OE_BLUEZ_ENABLED,,${BLUEZ}"
