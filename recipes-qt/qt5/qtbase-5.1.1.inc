@@ -36,7 +36,7 @@ SRC_URI += " \
     file://0001-Backport-QDbus_Fix_of_Losing_Valid_DBus_Obj_After_UnregisterObject.patch \
 "
 SRC_URI_append_dunfell = " file://gcc9-foreach.patch;striplevel=3"
-SRC_URI_append_dunfell = " file://0026_patches_for_openssl_11.patch"
+SRC_URI_append_dunfell = "${@bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', ' file://0026_patches_for_openssl_111x.patch', ' file://0026_patches_for_openssl_11.patch', d)}"
 
 DEPENDS += "qtbase-native"
 
@@ -147,12 +147,13 @@ QT_CONFIG_FLAGS += " \
     -pkg-config \
     ${EXTRA_OECONF} \
 "
+
 #Enforce to use openssl-1.0 for dunfell build
-DEPENDS_append_dunfell = " openssl-1.0.2o"
-DEPENDS_remove_dunfell = "openssl"
-CXXFLAGS_append_dunfell = " -I${STAGING_INCDIR}/openssl-1.0.2o"
-export OPENSSL_LIBS ="${@bb.utils.contains('DISTRO_FEATURES', 'dunfell', "-L${STAGING_LIBDIR}/openssl-1.0.2o -lcrypto-1.0.2o -lssl-1.0.2o", "", d)}"
-EXTRA_OECONF_append_dunfell = " -openssl-linked"
+DEPENDS_append_dunfell = "${@bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', ' openssl', ' openssl-1.0.2o', d)}"
+DEPENDS_remove_dunfell = "${@bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', '', 'openssl', d)}"
+CXXFLAGS_append_dunfell = "${@bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', '', ' -I${STAGING_INCDIR}/openssl-1.0.2o', d)}"
+export OPENSSL_LIBS = "${@bb.utils.contains('DISTRO_FEATURES', 'dunfell', bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', '', '-L${STAGING_LIBDIR}/openssl-1.0.2o -lcrypto-1.0.2o -lssl-1.0.2o', d), '', d)}"
+EXTRA_OECONF_append_dunfell = "${@bb.utils.contains('DISTRO_FEATURES', 'ssl-1.1.1', '', ' -openssl-linked', d)}"
 
 do_generate_qt_config_file_append() {
     cat >> ${QT_CONF_PATH} <<EOF
