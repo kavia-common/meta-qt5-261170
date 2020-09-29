@@ -24,6 +24,8 @@ SRC_URI += " \
     file://0024-Use-OE_QMAKE_PATH_EXTERNAL_HOST_BINS-to-determine-pa.patch \
     file://0025-force-setting-of-MODULE_SYNCQT_DIR-correctly.patch \
 "
+SRC_URI_append_dunfell = " file://gcc9-foreach.patch;striplevel=3"
+SRC_URI_append_dunfell = " file://0026_patches_for_openssl_11.patch"
 
 DEPENDS += "qtbase-native"
 
@@ -134,6 +136,12 @@ QT_CONFIG_FLAGS += " \
     -pkg-config \
     ${EXTRA_OECONF} \
 "
+#Enforce to use openssl-1.0 for dunfell build
+DEPENDS_append_dunfell = " openssl-1.0.2o"
+DEPENDS_remove_dunfell = "openssl"
+CXXFLAGS_append_dunfell = " -I${STAGING_INCDIR}/openssl-1.0.2o"
+export OPENSSL_LIBS ="${@bb.utils.contains('DISTRO_FEATURES', 'dunfell', "-L${STAGING_LIBDIR}/openssl-1.0.2o -lcrypto-1.0.2o -lssl-1.0.2o", "", d)}"
+EXTRA_OECONF_append_dunfell = " -openssl-linked"
 
 do_generate_qt_config_file_append() {
     cat >> ${QT_CONF_PATH} <<EOF
