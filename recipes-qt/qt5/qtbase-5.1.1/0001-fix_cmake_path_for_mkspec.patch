@@ -1,0 +1,18 @@
+From 7123c6bb767e1f8e64a483a490eb9e03d646789f Mon Sep 17 00:00:00 2001
+From: Karunakaran A <karunakaran_amirthalingam@comcast.com>
+Date: Tue, 18 Nov 2020 15:15:13 +0000
+Subject: [PATCH] Fix the CMAKE_MKSPEC location for OE Build
+---
+Index: qtbase/src/corelib/Qt5CoreConfigExtras.cmake.in
+===================================================================
+--- qtbase.orig/src/corelib/Qt5CoreConfigExtras.cmake.in
++++ qtbase/src/corelib/Qt5CoreConfigExtras.cmake.in
+@@ -56,7 +56,7 @@ set_property(TARGET Qt5::Core APPEND PRO
+ )
+ 
+ !!IF isEmpty(CMAKE_HOST_DATA_DIR_IS_ABSOLUTE)
+-set(_qt5_corelib_extra_includes \"${_qt5Core_install_prefix}/$${CMAKE_HOST_DATA_DIR}/mkspecs/$${CMAKE_MKSPEC}\")
++set(_qt5_corelib_extra_includes \"${_qt5Core_install_prefix}/$${CMAKE_HOST_DATA_DIR}/mkspecs/linux-oe-g++\")
+ !!ELSE
+ set(_qt5_corelib_extra_includes \"$${CMAKE_HOST_DATA_DIR}mkspecs/$${CMAKE_MKSPEC}\")
+ !!ENDIF

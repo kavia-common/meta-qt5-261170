@@ -1,0 +1,3309 @@
+From 7123c6bb767e1f8e64a483a490eb9e03d646789f Mon Sep 17 00:00:00 2001
+From: Karunakaran A <karunakaran_amirthalingam@comcast.com>
+Date: Tue, 20 Nov 2020 15:15:13 +0000
+Subject: [PATCH] Backport: QAtomicInteger operator overloading enhancements
+---
+commit 19c70982517e76d89bb3da931e1390a6386603da
+Author: Thiago Macieira <thiago.macieira@intel.com>
+Date:   Wed Feb 27 17:25:45 2013 -0800
+
+    Add the rest of the non-volatile members of std::atomic to QBasicAtomic
+
+    [ChangeLog][QtCore][Atomic support]Added more operations to the atomic
+    classes, including operator T(), operator=(T), operator++,
+    operator--. For the QAtomicInteger, bit-manipulation operations are
+    also provided, both in operator and in fetchAndXxxYyyyyy modes.
+
+    Change-Id: I39c07be74e15e0a48f9e931f4342b182004dee1a
+    Reviewed-by: David Faure <david.faure@kdab.com>
+commit 634f82f1f1fda7983abf70b58e43c580b1f01df0
+Author: Thiago Macieira <thiago.macieira@intel.com>
+Date:   Mon Aug 6 19:57:59 2012 +0200
+
+    Add a testAndSet overload to the atomics that returns the current value
+
+    This is extremely useful, since the most common action after a failed
+    compare-and-swap is to loop around, trying again with the current
+    value as found in memory.
+
+    Code currently written as:
+    do {
+        Type value = atomic.load();
+        ...
+    } while (!atomic.testAndSetRelaxed(value, desired));
+
+    Becomes:
+    Type value = atomic.load();
+    do {
+        ...
+    } while (!atomic.testAndSetRelaxed(value, desired, value));
+
+    In most CPU architectures, the value that was found in memory is known
+    to the compare-and-swap code, so this is more efficient than the
+    previous code. In architectures where the value is not known, the new
+    code is no worse than before.
+
+    The implementation sometimes modified an existing function, sometimes
+    it added a new one, depending on whether more registers were needed in
+    the assembly (like ARMv6-7), the code became more complex (ARMv5), the
+    optimizer failed (C++11), or it was just plain equivalent (MIPS).
+
+    Change-Id: I7d6d200ea9746ec8978a0c1e1969dbc3580b9285
+    Reviewed-by: Oswald Buddenhagen <oswald.buddenhagen@digia.com>
+    Reviewed-by: Lars Knoll <lars.knoll@digia.com>
+    Reviewed-by: Thiago Macieira <thiago.macieira@intel.com>
+
+commit aba30f02348c60ea785c374d12e1f3998dc4cb14
+Author: Thiago Macieira <thiago.macieira@intel.com>
+Date:   Mon Dec 2 19:50:29 2013 -0800
+
+    Replace the type-based QAtomicIntegerTraits with a size-based one
+
+    This simplifies the code a lot and avoids silly mistakes where a
+    specific integer type is missing (such as char16_t).
+
+    Change-Id: Id91dfd1919e783e0a9af7bfa093ca560a01b22d1
+    Reviewed-by: Lars Knoll <lars.knoll@digia.com>
+---
+https://github.com/qt/qtbase/commit/19c70982517e76d89bb3da931e1390a6386603da
+https://github.com/qt/qtbase/commit/0b700fb6f92662adaf632c6e83c12a3751c3174b
+https://github.com/qt/qtbase/commit/634f82f1f1fda7983abf70b58e43c580b1f01df0
+https://github.com/qt/qtbase/commit/8e26730fb7296e42d050aaa3b4af65a17f512701
+https://github.com/qt/qtbase/commit/aba30f02348c60ea785c374d12e1f3998dc4cb14
+https://github.com/qt/qtbase/commit/1ca1cec64d799db82c5320fa08f9a5340182233e
+https://github.com/qt/qtbase/commit/fd0d576709fff48bc23444b3a30a86e92c625101
+https://github.com/qt/qtbase/commit/8d2a9bcf1d22c3e48ff9dc7d8aaac9d4fcac0c64
+https://github.com/qt/qtbase/commit/cfa5c1698d357adb6c20716e60d51dc41c55ab7e
+---
+Index: qtbase/src/corelib/arch/qatomic_armv5.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_armv5.h
++++ qtbase/src/corelib/arch/qatomic_armv5.h
+@@ -72,9 +72,6 @@ QT_END_NAMESPACE
+ # error "Qt is misconfigured: this ARMv5 implementation is only possible on Linux"
+ #endif
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-
+ template <int size> struct QBasicAtomicOps: QGenericAtomicOps<QBasicAtomicOps<size> >
+ {
+     // kernel places a restartable cmpxchg implementation at a fixed address
+@@ -136,13 +133,16 @@ bool QBasicAtomicOps<4>::deref(T &_q_val
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<4>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<4>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T originalValue;
+     do {
+         originalValue = _q_value;
+-        if (originalValue != expectedValue)
++        if (originalValue != expectedValue) {
++            if (currentValue)
++                *currentValue = originalValue;
+             return false;
++        }
+     } while (_q_cmpxchg(expectedValue, newValue, &_q_value) != 0);
+     return true;
+ }
+Index: qtbase/src/corelib/arch/qatomic_armv6.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_armv6.h
++++ qtbase/src/corelib/arch/qatomic_armv6.h
+@@ -69,16 +69,6 @@ QT_END_NAMESPACE
+ #define Q_ATOMIC_POINTER_FETCH_AND_STORE_IS_ALWAYS_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-#if defined(Q_COMPILER_UNICODE_STRINGS) && !defined(Q_PROCESSOR_ARM_V6)
+-// for ARMv5, ensure that char32_t (an uint_least32_t), is 32-bit
+-// it's extremely unlikely it won't be on a 32-bit ARM, but just to be sure
+-// For ARMv6 and up, we're sure it works, but the definition is below
+-template<> struct QAtomicIntegerTraits<char32_t>
+-{ enum { IsInteger = sizeof(char32_t) == sizeof(int) ? 1 : -1 }; };
+-#endif
+-
+ template <int size> struct QBasicAtomicOps: QGenericAtomicOps<QBasicAtomicOps<size> >
+ {
+     template <typename T>
+@@ -91,6 +81,8 @@ template <int size> struct QBasicAtomicO
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return false; }
+     template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
++    template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue,
++                                                        T newValue, T *currentValue) Q_DECL_NOTHROW;
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return true; }
+     template <typename T> static T fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW;
+@@ -173,6 +165,29 @@ bool QBasicAtomicOps<4>::testAndSetRelax
+ }
+ 
+ template<> template <typename T> inline
++bool QBasicAtomicOps<4>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    register T tempValue;
++    register int result;
++    asm volatile("0:\n"
++                 "ldrex %[tempValue], [%[_q_value]]\n"
++                 "eors %[result], %[tempValue], %[expectedValue]\n"
++                 "itt eq\n"
++                 "strexeq %[result], %[newValue], [%[_q_value]]\n"
++                 "teqeq %[result], #1\n"
++                 "beq 0b\n"
++                 : [result] "=&r" (result),
++                   [tempValue] "=&r" (tempValue),
++                   "+m" (_q_value)
++                 : [expectedValue] "r" (expectedValue),
++                   [newValue] "r" (newValue),
++                   [_q_value] "r" (&_q_value)
++                 : "cc");
++    *currentValue = tempValue;
++    return result == 0;
++}
++
++template<> template <typename T> inline
+ T QBasicAtomicOps<4>::fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+ {
+     T originalValue;
+@@ -220,20 +235,9 @@ T QBasicAtomicOps<4>::fetchAndAddRelaxed
+     || defined(__ARM_ARCH_6K__)
+ // LDREXB, LDREXH and LDREXD are available on ARMv6K or higher
+ 
+-template<> struct QAtomicIntegerTraits<char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<signed char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long long> { enum { IsInteger = 1 }; };
+-
+-# ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char16_t> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-# endif
++template<> struct QAtomicOpsSupport<1> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<2> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
+ 
+ #define Q_ATOMIC_INT8_IS_SUPPORTED
+ #define Q_ATOMIC_INT8_REFERENCE_COUNTING_IS_ALWAYS_NATIVE
+@@ -312,6 +316,29 @@ bool QBasicAtomicOps<1>::testAndSetRelax
+ }
+ 
+ template<> template <typename T> inline
++bool QBasicAtomicOps<1>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    register T tempValue;
++    register T result;
++    asm volatile("0:\n"
++                 "ldrexb %[tempValue], [%[_q_value]]\n"
++                 "eors %[result], %[tempValue], %[expectedValue]\n"
++                 "itt eq\n"
++                 "strexbeq %[result], %[newValue], [%[_q_value]]\n"
++                 "teqeq %[result], #1\n"
++                 "beq 0b\n"
++                 : [result] "=&r" (result),
++                   [tempValue] "=&r" (tempValue),
++                   "+m" (_q_value)
++                 : [expectedValue] "r" (expectedValue),
++                   [newValue] "r" (newValue),
++                   [_q_value] "r" (&_q_value)
++                 : "cc");
++    *currentValue = tempValue;
++    return result == 0;
++}
++
++template<> template <typename T> inline
+ T QBasicAtomicOps<1>::fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+ {
+     T originalValue;
+@@ -411,6 +438,29 @@ bool QBasicAtomicOps<2>::testAndSetRelax
+ }
+ 
+ template<> template <typename T> inline
++bool QBasicAtomicOps<2>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    register T tempValue;
++    register T result;
++    asm volatile("0:\n"
++                 "ldrexh %[tempValue], [%[_q_value]]\n"
++                 "eors %[result], %[tempValue], %[expectedValue]\n"
++                 "itt eq\n"
++                 "strexheq %[result], %[newValue], [%[_q_value]]\n"
++                 "teqeq %[result], #1\n"
++                 "beq 0b\n"
++                 : [result] "=&r" (result),
++                   [tempValue] "=&r" (tempValue),
++                   "+m" (_q_value)
++                 : [expectedValue] "r" (expectedValue),
++                   [newValue] "r" (newValue),
++                   [_q_value] "r" (&_q_value)
++                 : "cc");
++    *currentValue = tempValue;
++    return result == 0;
++}
++
++template<> template <typename T> inline
+ T QBasicAtomicOps<2>::fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+ {
+     T originalValue;
+@@ -521,6 +571,31 @@ bool QBasicAtomicOps<8>::testAndSetRelax
+     return quint32(result) == 0;
+ }
+ 
++template<> template <typename T> inline
++bool QBasicAtomicOps<8>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    register T tempValue;
++    register T result;
++    asm volatile("0:\n"
++                 "ldrexd %[tempValue], %H[tempValue], [%[_q_value]]\n"
++                 "eor %[result], %[tempValue], %[expectedValue]\n"
++                 "eor %H[result], %H[tempValue], %H[expectedValue]\n"
++                 "orrs %[result], %[result], %H[result]\n"
++                 "itt eq\n"
++                 "strexdeq %[result], %[newValue], %H[newValue], [%[_q_value]]\n"
++                 "teqeq %[result], #1\n"
++                 "beq 0b\n"
++                 : [result] "=&r" (result),
++                   [tempValue] "=&r" (tempValue),
++                   "+m" (_q_value)
++                 : [expectedValue] "r" (expectedValue),
++                   [newValue] "r" (newValue),
++                   [_q_value] "r" (&_q_value)
++                 : "cc");
++    *currentValue = tempValue;
++    return quint32(result) == 0;
++}
++
+ template<> template <typename T> inline
+ T QBasicAtomicOps<8>::fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+ {
+Index: qtbase/src/corelib/arch/qatomic_bootstrap.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_bootstrap.h
++++ qtbase/src/corelib/arch/qatomic_bootstrap.h
+@@ -54,7 +54,6 @@ QT_END_NAMESPACE
+ #pragma qt_sync_stop_processing
+ #endif
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+ template <typename T> struct QAtomicOps: QGenericAtomicOps<QAtomicOps<T> >
+ {
+     typedef T Type;
+Index: qtbase/src/corelib/arch/qatomic_cxx11.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_cxx11.h
++++ qtbase/src/corelib/arch/qatomic_cxx11.h
+@@ -70,22 +70,9 @@ QT_END_NAMESPACE
+ #define Q_ATOMIC_POINTER_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_SOMETIMES_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<signed char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long long> { enum { IsInteger = 1 }; };
+-
+-# ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char16_t> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-# endif
++template<> struct QAtomicOpsSupport<1> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<2> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
+ 
+ #define Q_ATOMIC_INT8_IS_SUPPORTED
+ #define Q_ATOMIC_INT8_REFERENCE_COUNTING_IS_ALWAYS_NATIVE
+@@ -105,56 +92,56 @@ template<> struct QAtomicIntegerTraits<c
+ #define Q_ATOMIC_INT64_FETCH_AND_STORE_IS_ALWAYS_NATIVE
+ #define Q_ATOMIC_INT64_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ 
+-template <typename T> struct QAtomicOps
++template <typename X> struct QAtomicOps
+ {
+-    typedef std::atomic<T> Type;
+-    typedef typename QAtomicAdditiveType<T>::AdditiveT _AdditiveType;
+-    static const int AddScale = QAtomicAdditiveType<T>::AddScale;
++    typedef std::atomic<X> Type;
+ 
+-    static inline
+-    T load(const Type &_q_value) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T load(const std::atomic<T> &_q_value) Q_DECL_NOTHROW
+     {
+         return _q_value.load(std::memory_order_relaxed);
+     }
+ 
+-    static inline
+-    T load(const volatile Type &_q_value) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T load(const volatile std::atomic<T> &_q_value) Q_DECL_NOTHROW
+     {
+         return _q_value.load(std::memory_order_relaxed);
+     }
+ 
+-    static inline
+-    T loadAcquire(const Type &_q_value) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T loadAcquire(const std::atomic<T> &_q_value) Q_DECL_NOTHROW
+     {
+         return _q_value.load(std::memory_order_acquire);
+     }
+ 
+-    static inline
+-    T loadAcquire(const volatile Type &_q_value) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T loadAcquire(const volatile std::atomic<T> &_q_value) Q_DECL_NOTHROW
+     {
+         return _q_value.load(std::memory_order_acquire);
+     }
+ 
+-    static inline
+-    void store(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T> static inline
++    void store(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         _q_value.store(newValue, std::memory_order_relaxed);
+     }
+ 
+-    static inline
+-    void storeRelease(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T> static inline
++    void storeRelease(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         _q_value.store(newValue, std::memory_order_release);
+     }
+ 
+     static inline Q_DECL_CONSTEXPR bool isReferenceCountingNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isReferenceCountingWaitFree() Q_DECL_NOTHROW { return false; }
+-    static inline bool ref(Type &_q_value)
++    template <typename T>
++    static inline bool ref(std::atomic<T> &_q_value)
+     {
+         return ++_q_value != 0;
+     }
+ 
+-    static inline bool deref(Type &_q_value) Q_DECL_NOTHROW
++    template <typename T>
++    static inline bool deref(std::atomic<T> &_q_value) Q_DECL_NOTHROW
+     {
+         return --_q_value != 0;
+     }
+@@ -162,46 +149,65 @@ template <typename T> struct QAtomicOps
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return false; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return false; }
+ 
+-    static
+-    bool testAndSetRelaxed(Type &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static bool testAndSetRelaxed(std::atomic<T> &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW
+     {
+-        return _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_relaxed);
++        bool tmp = _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_relaxed);
++        if (currentValue)
++            *currentValue = expectedValue;
++        return tmp;
+     }
+ 
+-    static bool testAndSetAcquire(Type &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static bool testAndSetAcquire(std::atomic<T> &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW
+     {
+-        return _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_acquire);
++        bool tmp = _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_acquire);
++        if (currentValue)
++            *currentValue = expectedValue;
++        return tmp;
+     }
+ 
+-    static bool testAndSetRelease(Type &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static bool testAndSetRelease(std::atomic<T> &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW
+     {
+-        return _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_release);
++        bool tmp = _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_release);
++        if (currentValue)
++            *currentValue = expectedValue;
++        return tmp;
+     }
+ 
+-    static bool testAndSetOrdered(Type &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static bool testAndSetOrdered(std::atomic<T> &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW
+     {
+-        return _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_acq_rel);
++        bool tmp = _q_value.compare_exchange_strong(expectedValue, newValue, std::memory_order_acq_rel);
++        if (currentValue)
++            *currentValue = expectedValue;
++        return tmp;
+     }
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return false; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return false; }
+ 
+-    static T fetchAndStoreRelaxed(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static T fetchAndStoreRelaxed(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return _q_value.exchange(newValue, std::memory_order_relaxed);
+     }
+ 
+-    static T fetchAndStoreAcquire(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static T fetchAndStoreAcquire(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return _q_value.exchange(newValue, std::memory_order_acquire);
+     }
+ 
+-    static T fetchAndStoreRelease(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static T fetchAndStoreRelease(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return _q_value.exchange(newValue, std::memory_order_release);
+     }
+ 
+-    static T fetchAndStoreOrdered(Type &_q_value, T newValue) Q_DECL_NOTHROW
++    template <typename T>
++    static T fetchAndStoreOrdered(std::atomic<T> &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return _q_value.exchange(newValue, std::memory_order_acq_rel);
+     }
+@@ -209,31 +215,31 @@ template <typename T> struct QAtomicOps
+     static inline Q_DECL_CONSTEXPR bool isFetchAndAddNative() Q_DECL_NOTHROW { return false; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndAddWaitFree() Q_DECL_NOTHROW { return false; }
+ 
+-    static
+-    T fetchAndAddRelaxed(Type &_q_value, _AdditiveType valueToAdd) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T fetchAndAddRelaxed(std::atomic<T> &_q_value, typename QAtomicAdditiveType<T>::AdditiveT valueToAdd) Q_DECL_NOTHROW
+     {
+-        return _q_value.fetch_add(valueToAdd * AddScale,
++        return _q_value.fetch_add(valueToAdd * QAtomicAdditiveType<T>::AddScale,
+                                   std::memory_order_relaxed);
+     }
+ 
+-    static
+-    T fetchAndAddAcquire(Type &_q_value, _AdditiveType valueToAdd) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T fetchAndAddAcquire(std::atomic<T> &_q_value, typename QAtomicAdditiveType<T>::AdditiveT valueToAdd) Q_DECL_NOTHROW
+     {
+-        return _q_value.fetch_add(valueToAdd * AddScale,
++        return _q_value.fetch_add(valueToAdd * QAtomicAdditiveType<T>::AddScale,
+                                   std::memory_order_acquire);
+     }
+ 
+-    static
+-    T fetchAndAddRelease(Type &_q_value, _AdditiveType valueToAdd) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T fetchAndAddRelease(std::atomic<T> &_q_value, typename QAtomicAdditiveType<T>::AdditiveT valueToAdd) Q_DECL_NOTHROW
+     {
+-        return _q_value.fetch_add(valueToAdd * AddScale,
++        return _q_value.fetch_add(valueToAdd * QAtomicAdditiveType<T>::AddScale,
+                                   std::memory_order_release);
+     }
+ 
+-    static
+-    T fetchAndAddOrdered(Type &_q_value, _AdditiveType valueToAdd) Q_DECL_NOTHROW
++    template <typename T> static inline
++    T fetchAndAddOrdered(std::atomic<T> &_q_value, typename QAtomicAdditiveType<T>::AdditiveT valueToAdd) Q_DECL_NOTHROW
+     {
+-        return _q_value.fetch_add(valueToAdd * AddScale,
++        return _q_value.fetch_add(valueToAdd * QAtomicAdditiveType<T>::AddScale,
+                                   std::memory_order_acq_rel);
+     }
+ };
+Index: qtbase/src/corelib/arch/qatomic_gcc.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_gcc.h
++++ qtbase/src/corelib/arch/qatomic_gcc.h
+@@ -53,12 +53,6 @@ QT_END_NAMESPACE
+ #pragma qt_sync_stop_processing
+ #endif
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-#ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-#endif
+-
+ #define Q_ATOMIC_INT_REFERENCE_COUNTING_IS_SOMETIMES_NATIVE
+ #define Q_ATOMIC_INT_TEST_AND_SET_IS_SOMETIMES_NATIVE
+ #define Q_ATOMIC_INT_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
+@@ -75,16 +69,26 @@ template<> struct QAtomicIntegerTraits<c
+ #define Q_ATOMIC_POINTER_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_SOMETIMES_NATIVE
+ 
+-template <typename T> struct QAtomicOps: QGenericAtomicOps<QAtomicOps<T> >
++#if QT_POINTER_SIZE == 8
++#  define Q_ATOMIC_INT64_IS_SUPPORTED
++#  define Q_ATOMIC_INT64_REFERENCE_COUNTING_IS_SOMETIMES_NATIVE
++#  define Q_ATOMIC_INT64_TEST_AND_SET_IS_SOMETIMES_NATIVE
++#  define Q_ATOMIC_INT64_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
++#  define Q_ATOMIC_INT64_FETCH_AND_ADD_IS_SOMETIMES_NATIVE
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
++#endif
++
++template <typename X> struct QAtomicOps: QGenericAtomicOps<QAtomicOps<X> >
+ {
+     // The GCC intrinsics all have fully-ordered memory semantics, so we define
+     // only the xxxRelaxed functions. The exception is __sync_lock_and_test,
+     // which has acquire semantics, so we need to define the Release and
+     // Ordered versions too.
+ 
+-    typedef T Type;
++    typedef X Type;
+ 
+ #ifndef __ia64__
++    template <typename T>
+     static T loadAcquire(const T &_q_value) Q_DECL_NOTHROW
+     {
+         T tmp = _q_value;
+@@ -92,6 +96,7 @@ template <typename T> struct QAtomicOps:
+         return tmp;
+     }
+ 
++    template <typename T>
+     static void storeRelease(T &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         __sync_synchronize();
+@@ -101,28 +106,43 @@ template <typename T> struct QAtomicOps:
+ 
+     static Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return false; }
+     static Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return false; }
++    template <typename T>
+     static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
+     {
+         return __sync_bool_compare_and_swap(&_q_value, expectedValue, newValue);
+     }
+ 
++    template <typename T>
++    static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
++    {
++        bool tmp = __sync_bool_compare_and_swap(&_q_value, expectedValue, newValue);
++        if (tmp)
++            *currentValue = expectedValue;
++        else
++            *currentValue = _q_value;
++        return tmp;
++    }
++
++    template <typename T>
+     static T fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return __sync_lock_test_and_set(&_q_value, newValue);
+     }
+ 
++    template <typename T>
+     static T fetchAndStoreRelease(T &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         __sync_synchronize();
+         return __sync_lock_test_and_set(&_q_value, newValue);
+     }
+ 
++    template <typename T>
+     static T fetchAndStoreOrdered(T &_q_value, T newValue) Q_DECL_NOTHROW
+     {
+         return fetchAndStoreRelease(_q_value, newValue);
+     }
+ 
+-    static
++    template <typename T> static
+     T fetchAndAddRelaxed(T &_q_value, typename QAtomicAdditiveType<T>::AdditiveT valueToAdd) Q_DECL_NOTHROW
+     {
+         return __sync_fetch_and_add(&_q_value, valueToAdd * QAtomicAdditiveType<T>::AddScale);
+Index: qtbase/src/corelib/arch/qatomic_ia64.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_ia64.h
++++ qtbase/src/corelib/arch/qatomic_ia64.h
+@@ -123,22 +123,9 @@ QT_END_NAMESPACE
+ 
+ #define Q_ATOMIC_INT64_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<signed char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long long> { enum { IsInteger = 1 }; };
+-
+-# ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char16_t> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-# endif
++template<> struct QAtomicOpsSupport<1> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<2> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
+ 
+ template <int size> struct QBasicAtomicOps: QGenericAtomicOps<QBasicAtomicOps<size> >
+ {
+@@ -163,10 +150,10 @@ template <int size> struct QBasicAtomicO
+ 
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return true; }
+-    template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
+-    template <typename T> static bool testAndSetAcquire(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
+-    template <typename T> static bool testAndSetRelease(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
+-    template <typename T> static bool testAndSetOrdered(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
++    template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW;
++    template <typename T> static bool testAndSetAcquire(T &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW;
++    template <typename T> static bool testAndSetRelease(T &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW;
++    template <typename T> static bool testAndSetOrdered(T &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW;
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return true; }
+@@ -386,7 +373,7 @@ bool QBasicAtomicOps<8>::deref(T &_q_val
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<1>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<1>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -395,11 +382,13 @@ bool QBasicAtomicOps<1>::testAndSetAcqui
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<1>::testAndSetRelease(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<1>::testAndSetRelease(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -408,11 +397,13 @@ bool QBasicAtomicOps<1>::testAndSetRelea
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<2>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<2>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -421,11 +412,13 @@ bool QBasicAtomicOps<2>::testAndSetAcqui
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<2>::testAndSetRelease(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<2>::testAndSetRelease(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -434,11 +427,13 @@ bool QBasicAtomicOps<2>::testAndSetRelea
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<4>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<4>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -447,11 +442,13 @@ bool QBasicAtomicOps<4>::testAndSetAcqui
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<4>::testAndSetRelease(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<4>::testAndSetRelease(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -460,11 +457,13 @@ bool QBasicAtomicOps<4>::testAndSetRelea
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<8>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<8>::testAndSetAcquire(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -473,11 +472,13 @@ bool QBasicAtomicOps<8>::testAndSetAcqui
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<8>::testAndSetRelease(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<8>::testAndSetRelease(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T ret;
+     asm volatile("mov ar.ccv=%2\n"
+@@ -486,6 +487,8 @@ bool QBasicAtomicOps<8>::testAndSetRelea
+                  : "=r" (ret), "+m" (_q_value)
+                  : "r" (expectedValue), "r" (newValue)
+                  : "memory");
++    if (currentValue)
++        *currentValue = ret;
+     return ret == expectedValue;
+ }
+ 
+Index: qtbase/src/corelib/arch/qatomic_mips.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_mips.h
++++ qtbase/src/corelib/arch/qatomic_mips.h
+@@ -69,16 +69,6 @@ QT_END_NAMESPACE
+ #define Q_ATOMIC_POINTER_FETCH_AND_STORE_IS_ALWAYS_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-#if defined(Q_COMPILER_UNICODE_STRINGS) && !defined(Q_PROCESSOR_MIPS_64)
+-// for MIPS32, ensure that char32_t (an uint_least32_t), is 32-bit
+-// it's extremely unlikely it won't be on a 32-bit MIPS, but just to be sure
+-// For MIPS64, we're sure it works, but the definition is below
+-template<> struct QAtomicIntegerTraits<char32_t>
+-{ enum { IsInteger = sizeof(char32_t) == sizeof(int) ? 1 : -1 }; };
+-#endif
+-
+ template <int size> struct QBasicAtomicOps: QGenericAtomicOps<QBasicAtomicOps<size> >
+ {
+     template <typename T>
+@@ -94,7 +84,8 @@ template <int size> struct QBasicAtomicO
+ 
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return false; }
+-    template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
++    template <typename T> static bool
++    testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue = 0) Q_DECL_NOTHROW;
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return true; }
+     template <typename T> static T fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW;
+@@ -173,13 +164,13 @@ bool QBasicAtomicOps<4>::deref(T &_q_val
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<4>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<4>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T result;
+     T tempValue;
+     asm volatile("0:\n"
+-                 "ll %[result], %[_q_value]\n"
+-                 "xor %[result], %[result], %[expectedValue]\n"
++                 "ll %[tempValue], %[_q_value]\n"
++                 "xor %[result], %[tempValue], %[expectedValue]\n"
+                  "bnez %[result], 0f\n"
+                  "nop\n"
+                  "move %[tempValue], %[newValue]\n"
+@@ -193,6 +184,8 @@ bool QBasicAtomicOps<4>::testAndSetRelax
+                  : [expectedValue] "r" (expectedValue),
+                    [newValue] "r" (newValue)
+                  : "cc", "memory");
++    if (currentValue)
++        *currentValue = tempValue;
+     return result == 0;
+ }
+ 
+@@ -242,14 +235,7 @@ T QBasicAtomicOps<4>::fetchAndAddRelaxed
+ #define Q_ATOMIC_INT64_FETCH_AND_STORE_IS_ALWAYS_NATIVE
+ #define Q_ATOMIC_INT64_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<long long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long long > { enum { IsInteger = 1 }; };
+-
+-#ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char16_t>
+-{ enum { IsInteger = sizeof(char16_t) == sizeof(int) ? 1 : -1 }; };
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-#endif
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
+ 
+ template<> template<typename T> inline
+ bool QBasicAtomicOps<8>::ref(T &_q_value) Q_DECL_NOTHROW
+@@ -290,13 +276,13 @@ bool QBasicAtomicOps<8>::deref(T &_q_val
+ }
+ 
+ template<> template <typename T> inline
+-bool QBasicAtomicOps<8>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW
++bool QBasicAtomicOps<8>::testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW
+ {
+     T result;
+     T tempValue;
+     asm volatile("0:\n"
+-                 "lld %[result], %[_q_value]\n"
+-                 "xor %[result], %[result], %[expectedValue]\n"
++                 "lld %[tempValue], %[_q_value]\n"
++                 "xor %[result], %[tempValue], %[expectedValue]\n"
+                  "bnez %[result], 0f\n"
+                  "nop\n"
+                  "move %[tempValue], %[newValue]\n"
+@@ -310,6 +296,8 @@ bool QBasicAtomicOps<8>::testAndSetRelax
+                  : [expectedValue] "r" (expectedValue),
+                    [newValue] "r" (newValue)
+                  : "cc", "memory");
++    if (currentValue)
++        *currentValue = tempValue;
+     return result == 0;
+ }
+ 
+Index: qtbase/src/corelib/arch/qatomic_msvc.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_msvc.h
++++ qtbase/src/corelib/arch/qatomic_msvc.h
+@@ -333,6 +333,7 @@ struct QAtomicOps<T *> : QGenericAtomicO
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return true; }
+     static bool testAndSetRelaxed(T *&_q_value, T *expectedValue, T *newValue) Q_DECL_NOTHROW;
++    static bool testAndSetRelaxed(T *&_q_value, T *expectedValue, T *newValue, T **currentValue) Q_DECL_NOTHROW;
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return true; }
+@@ -350,6 +351,13 @@ inline bool QAtomicOps<T *>::testAndSetR
+ }
+ 
+ template <typename T>
++inline bool QAtomicOps<T *>::testAndSetRelaxed(T *&_q_value, T *expectedValue, T *newValue, T **currentValue) Q_DECL_NOTHROW
++{
++    *currentValue = reinterpret_cast<T *>(QT_INTERLOCKED_COMPARE_EXCHANGE_POINTER(&_q_value, newValue, expectedValue));
++    return *currentValue == expectedValue;
++}
++
++template <typename T>
+ inline T *QAtomicOps<T *>::fetchAndStoreRelaxed(T *&_q_value, T *newValue) Q_DECL_NOTHROW
+ {
+     return reinterpret_cast<T *>(QT_INTERLOCKED_EXCHANGE_POINTER(&_q_value, newValue));
+Index: qtbase/src/corelib/arch/qatomic_unix.cpp
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_unix.cpp
++++ qtbase/src/corelib/arch/qatomic_unix.cpp
+@@ -65,6 +65,19 @@ bool QAtomicOps<int>::testAndSetRelaxed(
+ }
+ 
+ Q_CORE_EXPORT
++bool QAtomicOps<long long>::testAndSetRelaxed(Type &_q_value, Type expectedValue, Type newValue) Q_DECL_NOTHROW
++{
++    bool returnValue = false;
++    pthread_mutex_lock(&qAtomicMutex);
++    if (_q_value == expectedValue) {
++        _q_value = newValue;
++        returnValue = true;
++    }
++    pthread_mutex_unlock(&qAtomicMutex);
++    return returnValue;
++}
++
++Q_CORE_EXPORT
+ bool QAtomicOps<void *>::testAndSetRelaxed(void *&_q_value, void *expectedValue, void *newValue) Q_DECL_NOTHROW
+ {
+     bool returnValue = false;
+Index: qtbase/src/corelib/arch/qatomic_unix.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_unix.h
++++ qtbase/src/corelib/arch/qatomic_unix.h
+@@ -60,15 +60,20 @@ QT_END_NAMESPACE
+ 
+ #define Q_ATOMIC_INT32_IS_SUPPORTED
+ 
++#define Q_ATOMIC_INT64_IS_SUPPORTED
++#define Q_ATOMIC_INT64_REFERENCE_COUNTING_IS_NOT_NATIVE
++#define Q_ATOMIC_INT64_TEST_AND_SET_IS_NOT_NATIVE
++#define Q_ATOMIC_INT64_FETCH_AND_STORE_IS_NOT_NATIVE
++#define Q_ATOMIC_INT64_FETCH_AND_ADD_IS_NOT_NATIVE
++
+ #define Q_ATOMIC_POINTER_TEST_AND_SET_IS_NOT_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_STORE_IS_NOT_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_NOT_NATIVE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-
+ // No definition, needs specialization
+ template <typename T> struct QAtomicOps;
+ 
++// 32-bit version
+ template <>
+ struct QAtomicOps<int> : QGenericAtomicOps<QAtomicOps<int> >
+ {
+@@ -79,6 +84,18 @@ struct QAtomicOps<int> : QGenericAtomicO
+     Q_CORE_EXPORT static bool testAndSetRelaxed(int &_q_value, int expectedValue, int newValue) Q_DECL_NOTHROW;
+ };
+ 
++// 64-bit version
++template <>
++struct QAtomicOps<long long> : QGenericAtomicOps<QAtomicOps<long long> >
++{
++    typedef long long Type;
++
++    static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return false; }
++    static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return false; }
++    Q_CORE_EXPORT static bool testAndSetRelaxed(Type &_q_value, Type expectedValue, Type newValue) Q_DECL_NOTHROW;
++};
++
++// pointer version
+ template <>
+ struct QAtomicOps<void *> : QGenericAtomicOps<QAtomicOps<void *> >
+ {
+@@ -109,5 +126,23 @@ struct QAtomicOps<T *> : QGenericAtomicO
+     }
+ };
+ 
++// 32- and 64-bit unsigned versions
++template <> struct QAtomicOps<unsigned> : QAtomicOps<int>
++{
++    typedef unsigned Type;
++    Q_CORE_EXPORT static bool testAndSetRelaxed(Type &_q_value, Type expectedValue, Type newValue) Q_DECL_NOTHROW
++    {
++        return QAtomicOps<int>::testAndSetRelaxed(reinterpret_cast<int &>(_q_value), int(expectedValue), int(newValue));
++    }
++};
++template <> struct QAtomicOps<unsigned long long> : QAtomicOps<long long>
++{
++    typedef unsigned long longType;
++    Q_CORE_EXPORT static bool testAndSetRelaxed(Type &_q_value, Type expectedValue, Type newValue) Q_DECL_NOTHROW
++    {
++        return QAtomicOps<long long>::testAndSetRelaxed(reinterpret_cast<long long &>(_q_value), int(expectedValue), int(newValue));
++    }
++};
++
+ QT_END_NAMESPACE
+ #endif // QATOMIC_UNIX_H
+Index: qtbase/src/corelib/arch/qatomic_x86.h
+===================================================================
+--- qtbase.orig/src/corelib/arch/qatomic_x86.h
++++ qtbase/src/corelib/arch/qatomic_x86.h
+@@ -89,9 +89,6 @@ QT_END_NAMESPACE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+ #define Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_WAIT_FREE
+ 
+-template<> struct QAtomicIntegerTraits<int> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned int> { enum { IsInteger = 1 }; };
+-
+ template <int size> struct QBasicAtomicOps: QGenericAtomicOps<QBasicAtomicOps<size> >
+ {
+     static inline Q_DECL_CONSTEXPR bool isReferenceCountingNative() Q_DECL_NOTHROW { return true; }
+@@ -102,6 +99,8 @@ template <int size> struct QBasicAtomicO
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW { return true; }
+     template <typename T> static bool testAndSetRelaxed(T &_q_value, T expectedValue, T newValue) Q_DECL_NOTHROW;
++    template <typename T> static bool
++    testAndSetRelaxed(T &_q_value, T expectedValue, T newValue, T *currentValue) Q_DECL_NOTHROW;
+ 
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return true; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return true; }
+@@ -120,21 +119,9 @@ template <typename T> struct QAtomicOps
+ 
+ #if defined(Q_CC_GNU)
+ 
+-template<> struct QAtomicIntegerTraits<char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<signed char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned char> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned short> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<long long> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<unsigned long long> { enum { IsInteger = 1 }; };
+-
+-# ifdef Q_COMPILER_UNICODE_STRINGS
+-template<> struct QAtomicIntegerTraits<char16_t> { enum { IsInteger = 1 }; };
+-template<> struct QAtomicIntegerTraits<char32_t> { enum { IsInteger = 1 }; };
+-# endif
+-
++template<> struct QAtomicOpsSupport<1> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<2> { enum { IsSupported = 1 }; };
++template<> struct QAtomicOpsSupport<8> { enum { IsSupported = 1 }; };
+ 
+ /*
+  * Guide for the inline assembly below:
+@@ -267,6 +254,36 @@ bool QBasicAtomicOps<1>::testAndSetRelax
+     return ret != 0;
+ }
+ 
++template<int size> template <typename T> inline
++bool QBasicAtomicOps<size>::testAndSetRelaxed(T &_q_value, T expectedValue,
++                                              T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    unsigned char ret;
++    asm volatile("lock\n"
++                 "cmpxchg %3,%2\n"
++                 "sete %1\n"
++                 : "=a" (newValue), "=qm" (ret), "+m" (_q_value)
++                 : "r" (newValue), "0" (expectedValue)
++                 : "memory");
++    *currentValue = newValue;
++    return ret != 0;
++}
++
++template<> template <typename T> inline
++bool QBasicAtomicOps<1>::testAndSetRelaxed(T &_q_value, T expectedValue,
++                                           T newValue, T *currentValue) Q_DECL_NOTHROW
++{
++    unsigned char ret;
++    asm volatile("lock\n"
++                 "cmpxchg %3,%2\n"
++                 "sete %1\n"
++                 : "=a" (newValue), "=qm" (ret), "+m" (_q_value)
++                 : "q" (newValue), "0" (expectedValue)
++                 : "memory");
++    *currentValue = newValue;
++    return ret != 0;
++}
++
+ template<int size> template <typename T> inline
+ T QBasicAtomicOps<size>::fetchAndStoreRelaxed(T &_q_value, T newValue) Q_DECL_NOTHROW
+ {
+Index: qtbase/src/corelib/thread/qatomic.cpp
+===================================================================
+--- qtbase.orig/src/corelib/thread/qatomic.cpp
++++ qtbase/src/corelib/thread/qatomic.cpp
+@@ -39,6 +39,8 @@
+ **
+ ****************************************************************************/
+ 
++#include "qatomic.h"
++
+ /*!
+     \class QAtomicInt
+     \inmodule QtCore
+@@ -70,9 +72,10 @@
+        \li 32-bit: int, unsigned int, qint32, quint32, char32_t (C++11)
+        \li 64-bit: long long, unsigned long long, qint64, quint64
+        \li platform-specific size: long, unsigned long
++       \li pointer size: qintptr, quintptr, qptrdiff
+     \endlist
+ 
+-    Of the list above, only the 32-bit-sized instantiations are guaranteed to
++    Of the list above, only the 32-bit- and pointer-sized instantiations are guaranteed to
+     work on all platforms. Support for other sizes depends on the compiler and
+     processor architecture the code is being compiled for. To test whether the
+     other types are supported, check the macro \c Q_ATOMIC_INT\e{nn}_IS_SUPPORTED,
+@@ -291,6 +294,29 @@
+     \sa store(), load()
+ */
+ 
++/*!
++    \fn QAtomicInteger::operator int() const
++    \since 5.3
++
++    Atomically loads the value of this QAtomicInteger using a sequentially
++    consistent memory ordering if possible; or "Acquire" ordering if not. The
++    value is not modified in any way, but note that there's no guarantee that
++    it remains so.
++
++    \sa load(), loadAcquire()
++*/
++
++/*!
++    \fn QAtomicInteger &QAtomicInteger::operator=(int newValue)
++    \since 5.3
++
++    Atomically stores the \a newValue value into this atomic type using a
++    sequentially consistent memory ordering if possible; or "Release" ordering
++    if not. This function returns a reference to this object.
++
++    \sa store(), storeRelease()
++*/
++
+ /*! \fn bool QAtomicInt::isReferenceCountingNative()
+ 
+     Returns true if reference counting is implemented using atomic
+@@ -312,7 +338,33 @@
+     access before and after the atomic operation (in program order)
+     may not be re-ordered.
+ 
+-    \sa deref()
++    \sa deref(), operator++()
++*/
++
++/*!
++    \fn int QAtomicInteger::operator++()
++    \since 5.3
++
++    Atomically pre-increments the value of this QAtomicInteger. Returns the new
++    value of this atomic.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa ref(), operator++(int), operator--()
++*/
++
++/*!
++    \fn int QAtomicInteger::operator++(int)
++    \since 5.3
++
++    Atomically post-increments the value of this QAtomicInteger. Returns the old
++    value of this atomic.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa ref(), operator++(), operator--(int)
+ */
+ 
+ /*! \fn bool QAtomicInt::deref()
+@@ -324,7 +376,33 @@
+     access before and after the atomic operation (in program order)
+     may not be re-ordered.
+ 
+-    \sa ref()
++    \sa ref(), operator--()
++*/
++
++/*!
++    \fn int QAtomicInteger::operator--()
++    \since 5.3
++
++    Atomically pre-decrements the value of this QAtomicInteger. Returns the new
++    value of this atomic.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa deref(), operator--(int), operator++()
++*/
++
++/*!
++    \fn int QAtomicInteger::operator--(int)
++    \since 5.3
++
++    Atomically post-decrements the value of this QAtomicInteger. Returns the old
++    value of this atomic.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa deref(), operator--(), operator++(int)
+ */
+ 
+ /*! \fn bool QAtomicInt::isTestAndSetNative()
+@@ -482,6 +560,8 @@
+     This function uses \e relaxed \l {QAtomicInt#Memory
+     ordering}{memory ordering} semantics, leaving the compiler and
+     processor to freely reorder memory accesses.
++
++    \sa operator+=(), fetchAndSubRelaxed()
+ */
+ 
+ /*! \fn int QAtomicInt::fetchAndAddAcquire(int valueToAdd)
+@@ -495,6 +575,8 @@
+     ordering}{memory ordering} semantics, which ensures that memory
+     access following the atomic operation (in program order) may not
+     be re-ordered before the atomic operation.
++
++    \sa operator+=(), fetchAndSubAcquire()
+ */
+ 
+ /*! \fn int QAtomicInt::fetchAndAddRelease(int valueToAdd)
+@@ -508,6 +590,8 @@
+     ordering}{memory ordering} semantics, which ensures that memory
+     access before the atomic operation (in program order) may not be
+     re-ordered after the atomic operation.
++
++    \sa operator+=(), fetchAndSubRelease()
+ */
+ 
+ /*! \fn int QAtomicInt::fetchAndAddOrdered(int valueToAdd)
+@@ -521,6 +605,330 @@
+     ordering}{memory ordering} semantics, which ensures that memory
+     access before and after the atomic operation (in program order)
+     may not be re-ordered.
++
++    \sa operator+=(), fetchAndSubOrdered()
++*/
++
++/*! \fn int QAtomicInteger::operator+=(int valueToAdd)
++    \since 5.3
++
++    Atomic add-and-fetch.
++
++    Reads the current value of this QAtomicInteger and then adds
++    \a valueToAdd to the current value, returning the new value value.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa fetchAndAddOrdered(), operator-=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndSubRelaxed(int valueToSub)
++    \since 5.3
++
++    Atomic fetch-and-sub.
++
++    Reads the current value of this QAtomicInteger and then subtracts
++    \a valueToSub to the current value, returning the original value.
++
++    This function uses \e relaxed \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, leaving the compiler and
++    processor to freely reorder memory accesses.
++
++    \sa operator-=(), fetchAndAddRelaxed()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndSubAcquire(int valueToSub)
++    \since 5.3
++
++    Atomic fetch-and-sub.
++
++    Reads the current value of this QAtomicInteger and then subtracts
++    \a valueToSub to the current value, returning the original value.
++
++    This function uses \e acquire \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access following the atomic operation (in program order) may not
++    be re-ordered before the atomic operation.
++
++    \sa operator-=(), fetchAndAddAcquire()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndSubRelease(int valueToSub)
++    \since 5.3
++
++    Atomic fetch-and-sub.
++
++    Reads the current value of this QAtomicInteger and then subtracts
++    \a valueToSub to the current value, returning the original value.
++
++    This function uses \e release \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before the atomic operation (in program order) may not be
++    re-ordered after the atomic operation.
++
++    \sa operator-=(), fetchAndAddRelease()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndSubOrdered(int valueToSub)
++    \since 5.3
++
++    Atomic fetch-and-sub.
++
++    Reads the current value of this QAtomicInteger and then subtracts
++    \a valueToSub to the current value, returning the original value.
++
++    This function uses \e ordered \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before and after the atomic operation (in program order)
++    may not be re-ordered.
++
++    \sa operator-=(), fetchAndAddOrdered()
++*/
++
++/*! \fn int QAtomicInteger::operator-=(int valueToSub)
++    \since 5.3
++
++    Atomic sub-and-fetch.
++
++    Reads the current value of this QAtomicInteger and then subtracts
++    \a valueToSub to the current value, returning the new value value.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa fetchAndSubOrdered(), operator+=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndOrRelaxed(int valueToOr)
++    \since 5.3
++
++    Atomic fetch-and-or.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ORs
++    \a valueToOr to the current value, returning the original value.
++
++    This function uses \e relaxed \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, leaving the compiler and
++    processor to freely reorder memory accesses.
++
++    \sa operator|=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndOrAcquire(int valueToOr)
++    \since 5.3
++
++    Atomic fetch-and-or.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ORs
++    \a valueToOr to the current value, returning the original value.
++
++    This function uses \e acquire \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access following the atomic operation (in program order) may not
++    be re-ordered before the atomic operation.
++
++    \sa operator|=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndOrRelease(int valueToOr)
++    \since 5.3
++
++    Atomic fetch-and-or.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ORs
++    \a valueToOr to the current value, returning the original value.
++
++    This function uses \e release \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before the atomic operation (in program order) may not be
++    re-ordered after the atomic operation.
++
++    \sa operator|=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndOrOrdered(int valueToOr)
++    \since 5.3
++
++    Atomic fetch-and-or.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ORs
++    \a valueToOr to the current value, returning the original value.
++
++    This function uses \e ordered \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before and after the atomic operation (in program order)
++    may not be re-ordered.
++
++    \sa operator|=()
++*/
++
++/*! \fn int QAtomicInteger::operator|=(int valueToOr)
++    \since 5.3
++
++    Atomic or-and-fetch.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ORs
++    \a valueToOr to the current value, returning the new value value.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa fetchAndOrOrdered()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndXorRelaxed(int valueToXor)
++    \since 5.3
++
++    Atomic fetch-and-xor.
++
++    Reads the current value of this QAtomicInteger and then bitwise-XORs
++    \a valueToXor to the current value, returning the original value.
++
++    This function uses \e relaxed \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, leaving the compiler and
++    processor to freely reorder memory accesses.
++
++    \sa operator^=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndXorAcquire(int valueToXor)
++    \since 5.3
++
++    Atomic fetch-and-xor.
++
++    Reads the current value of this QAtomicInteger and then bitwise-XORs
++    \a valueToXor to the current value, returning the original value.
++
++    This function uses \e acquire \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access following the atomic operation (in program order) may not
++    be re-ordered before the atomic operation.
++
++    \sa operator^=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndXorRelease(int valueToXor)
++    \since 5.3
++
++    Atomic fetch-and-xor.
++
++    Reads the current value of this QAtomicInteger and then bitwise-XORs
++    \a valueToXor to the current value, returning the original value.
++
++    This function uses \e release \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before the atomic operation (in program order) may not be
++    re-ordered after the atomic operation.
++
++    \sa operator^=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndXorOrdered(int valueToXor)
++    \since 5.3
++
++    Atomic fetch-and-xor.
++
++    Reads the current value of this QAtomicInteger and then bitwise-XORs
++    \a valueToXor to the current value, returning the original value.
++
++    This function uses \e ordered \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before and after the atomic operation (in program order)
++    may not be re-ordered.
++
++    \sa operator^=()
++*/
++
++/*! \fn int QAtomicInteger::operator^=(int valueToXor)
++    \since 5.3
++
++    Atomic xor-and-fetch.
++
++    Reads the current value of this QAtomicInteger and then bitwise-XORs
++    \a valueToXor to the current value, returning the new value value.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa fetchAndXorOrdered()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndAndRelaxed(int valueToAnd)
++    \since 5.3
++
++    Atomic fetch-and-and.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ANDs
++    \a valueToAnd to the current value, returning the original value.
++
++    This function uses \e relaxed \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, leaving the compiler and
++    processor to freely reorder memory accesses.
++
++    \sa operator&=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndAndAcquire(int valueToAnd)
++    \since 5.3
++
++    Atomic fetch-and-and.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ANDs
++    \a valueToAnd to the current value, returning the original value.
++
++    This function uses \e acquire \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access following the atomic operation (in program order) may not
++    be re-ordered before the atomic operation.
++
++    \sa operator&=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndAndRelease(int valueToAnd)
++    \since 5.3
++
++    Atomic fetch-and-and.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ANDs
++    \a valueToAnd to the current value, returning the original value.
++
++    This function uses \e release \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before the atomic operation (in program order) may not be
++    re-ordered after the atomic operation.
++
++    \sa operator&=()
++*/
++
++/*! \fn int QAtomicInteger::fetchAndAndOrdered(int valueToAnd)
++    \since 5.3
++
++    Atomic fetch-and-and.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ANDs
++    \a valueToAnd to the current value, returning the original value.
++
++    This function uses \e ordered \l {QAtomicInteger#Memory
++    ordering}{memory ordering} semantics, which ensures that memory
++    access before and after the atomic operation (in program order)
++    may not be re-ordered.
++
++    \sa operator&=()
++*/
++
++/*! \fn int QAtomicInteger::operator&=(int valueToAnd)
++    \since 5.3
++
++    Atomic add-and-fetch.
++
++    Reads the current value of this QAtomicInteger and then bitwise-ANDs
++    \a valueToAnd to the current value, returning the new value value.
++
++    This function uses a sequentially consistent memory ordering if possible;
++    or "Ordered" ordering if not.
++
++    \sa fetchAndAndOrdered()
+ */
+ 
+ /*!
+@@ -1163,3 +1571,46 @@
+     Q_ATOMIC_POINTER_FETCH_AND_ADD_IS_ALWAYS_NATIVE to indicate that
+     the atomic fetch-and-add on pointers is wait-free.
+ */
++
++// static checks
++#ifndef Q_ATOMIC_INT32_IS_SUPPORTED
++#  error "Q_ATOMIC_INT32_IS_SUPPORTED must be defined"
++#endif
++#if !defined(Q_ATOMIC_INT64_IS_SUPPORTED) && QT_POINTER_SIZE == 8
++// 64-bit platform
++#  error "Q_ATOMIC_INT64_IS_SUPPORTED must be defined on a 64-bit platform"
++#endif
++
++QT_BEGIN_NAMESPACE
++
++// The following specializations must always be defined
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<unsigned>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<long>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<unsigned long>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<quintptr>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<qptrdiff>));
++#ifdef Q_COMPILER_UNICODE_STRINGS
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<char32_t>));
++#endif
++
++#ifdef Q_ATOMIC_INT16_IS_SUPPORTED
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<short>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<unsigned short>));
++#  if WCHAR_MAX < 0x10000
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<wchar_t>));
++#  endif
++#  ifdef Q_COMPILER_UNICODE_STRINGS
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<char16_t>));
++#  endif
++#endif
++
++#ifdef Q_ATOMIC_INT64_IS_SUPPORTED
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<qint64>));
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<quint64>));
++#endif
++
++#if WCHAR_MAX == INT_MAX
++Q_STATIC_ASSERT(sizeof(QAtomicInteger<wchar_t>));
++#endif
++
++QT_END_NAMESPACE
+Index: qtbase/src/corelib/thread/qatomic.h
+===================================================================
+--- qtbase.orig/src/corelib/thread/qatomic.h
++++ qtbase/src/corelib/thread/qatomic.h
+@@ -74,12 +74,12 @@ public:
+         : QBasicAtomicInteger<T>()
+ #endif
+      {
+-        this->store(other.load());
++        this->storeRelease(other.loadAcquire());
+      }
+ 
+     inline QAtomicInteger &operator=(const QAtomicInteger &other) Q_DECL_NOTHROW
+     {
+-        this->store(other.load());
++        this->storeRelease(other.loadAcquire());
+         return *this;
+     }
+ 
+@@ -89,6 +89,9 @@ public:
+     void store(int newValue);
+     void storeRelease(int newValue);
+ 
++    operator int() const;
++    QAtomicInteger &operator=(int);
++
+     static Q_DECL_CONSTEXPR bool isReferenceCountingNative();
+     static Q_DECL_CONSTEXPR bool isReferenceCountingWaitFree();
+ 
+@@ -118,6 +121,36 @@ public:
+     int fetchAndAddAcquire(int valueToAdd);
+     int fetchAndAddRelease(int valueToAdd);
+     int fetchAndAddOrdered(int valueToAdd);
++
++    int fetchAndSubRelaxed(int valueToSub);
++    int fetchAndSubAcquire(int valueToSub);
++    int fetchAndSubRelease(int valueToSub);
++    int fetchAndSubOrdered(int valueToSub);
++
++    int fetchAndOrRelaxed(int valueToOr);
++    int fetchAndOrAcquire(int valueToOr);
++    int fetchAndOrRelease(int valueToOr);
++    int fetchAndOrOrdered(int valueToOr);
++
++    int fetchAndAndRelaxed(int valueToAnd);
++    int fetchAndAndAcquire(int valueToAnd);
++    int fetchAndAndRelease(int valueToAnd);
++    int fetchAndAndOrdered(int valueToAnd);
++
++    int fetchAndXorRelaxed(int valueToXor);
++    int fetchAndXorAcquire(int valueToXor);
++    int fetchAndXorRelease(int valueToXor);
++    int fetchAndXorOrdered(int valueToXor);
++
++    int operator++();
++    int operator++(int);
++    int operator--();
++    int operator--(int);
++    int operator+=(int value);
++    int operator-=(int value);
++    int operator|=(int value);
++    int operator&=(int value);
++    int operator^=(int value);
+ #endif
+ };
+ 
+@@ -148,12 +181,12 @@ public:
+ #endif
+     inline QAtomicPointer(const QAtomicPointer<T> &other) Q_DECL_NOTHROW
+     {
+-        this->store(other.load());
++        this->storeRelease(other.loadAcquire());
+     }
+ 
+     inline QAtomicPointer<T> &operator=(const QAtomicPointer<T> &other) Q_DECL_NOTHROW
+     {
+-        this->store(other.load());
++        this->storeRelease(other.loadAcquire());
+         return *this;
+     }
+ 
+Index: qtbase/src/corelib/thread/qbasicatomic.h
+===================================================================
+--- qtbase.orig/src/corelib/thread/qbasicatomic.h
++++ qtbase/src/corelib/thread/qbasicatomic.h
+@@ -133,7 +133,9 @@ class QBasicAtomicInteger
+ public:
+     typedef QAtomicOps<T> Ops;
+     // static check that this is a valid integer
+-    typedef char PermittedIntegerType[QAtomicIntegerTraits<T>::IsInteger ? 1 : -1];
++    Q_STATIC_ASSERT_X(QTypeInfo<T>::isIntegral, "template parameter is not an integral type");
++    Q_STATIC_ASSERT_X(QAtomicOpsSupport<sizeof(T)>::IsSupported, "template parameter is an integral of a size not supported on this platform");
++
+ 
+     typename Ops::Type _q_value;
+ 
+@@ -145,6 +147,8 @@ public:
+ 
+     T loadAcquire() const Q_DECL_NOTHROW { return Ops::loadAcquire(_q_value); }
+     void storeRelease(T newValue) Q_DECL_NOTHROW { Ops::storeRelease(_q_value, newValue); }
++    operator T() const Q_DECL_NOTHROW { return loadAcquire(); }
++    T operator=(T newValue) Q_DECL_NOTHROW { storeRelease(newValue); return newValue; }
+ 
+     static Q_DECL_CONSTEXPR bool isReferenceCountingNative() Q_DECL_NOTHROW { return Ops::isReferenceCountingNative(); }
+     static Q_DECL_CONSTEXPR bool isReferenceCountingWaitFree() Q_DECL_NOTHROW { return Ops::isReferenceCountingWaitFree(); }
+@@ -164,6 +168,15 @@ public:
+     bool testAndSetOrdered(T expectedValue, T newValue) Q_DECL_NOTHROW
+     { return Ops::testAndSetOrdered(_q_value, expectedValue, newValue); }
+ 
++    bool testAndSetRelaxed(T expectedValue, T newValue, T &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetRelaxed(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetAcquire(T expectedValue, T newValue, T &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetAcquire(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetRelease(T expectedValue, T newValue, T &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetRelease(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetOrdered(T expectedValue, T newValue, T &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetOrdered(_q_value, expectedValue, newValue, &currentValue); }
++
+     static Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return Ops::isFetchAndStoreNative(); }
+     static Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return Ops::isFetchAndStoreWaitFree(); }
+ 
+@@ -188,6 +201,63 @@ public:
+     T fetchAndAddOrdered(T valueToAdd) Q_DECL_NOTHROW
+     { return Ops::fetchAndAddOrdered(_q_value, valueToAdd); }
+ 
++    T fetchAndSubRelaxed(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubRelaxed(_q_value, valueToAdd); }
++    T fetchAndSubAcquire(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubAcquire(_q_value, valueToAdd); }
++    T fetchAndSubRelease(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubRelease(_q_value, valueToAdd); }
++    T fetchAndSubOrdered(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubOrdered(_q_value, valueToAdd); }
++
++    T fetchAndAndRelaxed(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndAndRelaxed(_q_value, valueToAdd); }
++    T fetchAndAndAcquire(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndAndAcquire(_q_value, valueToAdd); }
++    T fetchAndAndRelease(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndAndRelease(_q_value, valueToAdd); }
++    T fetchAndAndOrdered(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndAndOrdered(_q_value, valueToAdd); }
++
++    T fetchAndOrRelaxed(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndOrRelaxed(_q_value, valueToAdd); }
++    T fetchAndOrAcquire(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndOrAcquire(_q_value, valueToAdd); }
++    T fetchAndOrRelease(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndOrRelease(_q_value, valueToAdd); }
++    T fetchAndOrOrdered(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndOrOrdered(_q_value, valueToAdd); }
++
++    T fetchAndXorRelaxed(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndXorRelaxed(_q_value, valueToAdd); }
++    T fetchAndXorAcquire(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndXorAcquire(_q_value, valueToAdd); }
++    T fetchAndXorRelease(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndXorRelease(_q_value, valueToAdd); }
++    T fetchAndXorOrdered(T valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndXorOrdered(_q_value, valueToAdd); }
++
++    T operator++() Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(1) + 1; }
++    T operator++(int) Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(1); }
++    T operator--() Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(1) - 1; }
++    T operator--(int) Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(1); }
++
++    T operator+=(T v) Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(v) + v; }
++    T operator-=(T v) Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(v) - v; }
++    T operator&=(T v) Q_DECL_NOTHROW
++    { return fetchAndAndOrdered(v) & v; }
++    T operator|=(T v) Q_DECL_NOTHROW
++    { return fetchAndOrOrdered(v) | v; }
++    T operator^=(T v) Q_DECL_NOTHROW
++    { return fetchAndXorOrdered(v) ^ v; }
++
++
+ #ifdef QT_BASIC_ATOMIC_HAS_CONSTRUCTORS
+     QBasicAtomicInteger() = default;
+     constexpr QBasicAtomicInteger(T value) Q_DECL_NOTHROW : _q_value(value) {}
+@@ -208,9 +278,10 @@ public:
+ 
+     AtomicType _q_value;
+ 
+-    // Non-atomic API
+     Type load() const Q_DECL_NOTHROW { return _q_value; }
+     void store(Type newValue) Q_DECL_NOTHROW { _q_value = newValue; }
++    operator Type() const Q_DECL_NOTHROW { return loadAcquire(); }
++    Type operator=(Type newValue) Q_DECL_NOTHROW { storeRelease(newValue); return newValue; }
+ 
+     // Atomic API, implemented in qatomic_XXX.h
+     Type loadAcquire() const Q_DECL_NOTHROW { return Ops::loadAcquire(_q_value); }
+@@ -228,6 +299,15 @@ public:
+     bool testAndSetOrdered(Type expectedValue, Type newValue) Q_DECL_NOTHROW
+     { return Ops::testAndSetOrdered(_q_value, expectedValue, newValue); }
+ 
++    bool testAndSetRelaxed(Type expectedValue, Type newValue, Type &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetRelaxed(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetAcquire(Type expectedValue, Type newValue, Type &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetAcquire(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetRelease(Type expectedValue, Type newValue, Type &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetRelease(_q_value, expectedValue, newValue, &currentValue); }
++    bool testAndSetOrdered(Type expectedValue, Type newValue, Type &currentValue) Q_DECL_NOTHROW
++    { return Ops::testAndSetOrdered(_q_value, expectedValue, newValue, &currentValue); }
++
+     static Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return Ops::isFetchAndStoreNative(); }
+     static Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return Ops::isFetchAndStoreWaitFree(); }
+ 
+@@ -252,6 +332,28 @@ public:
+     Type fetchAndAddOrdered(qptrdiff valueToAdd) Q_DECL_NOTHROW
+     { return Ops::fetchAndAddOrdered(_q_value, valueToAdd); }
+ 
++    Type fetchAndSubRelaxed(qptrdiff valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubRelaxed(_q_value, valueToAdd); }
++    Type fetchAndSubAcquire(qptrdiff valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubAcquire(_q_value, valueToAdd); }
++    Type fetchAndSubRelease(qptrdiff valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubRelease(_q_value, valueToAdd); }
++    Type fetchAndSubOrdered(qptrdiff valueToAdd) Q_DECL_NOTHROW
++    { return Ops::fetchAndSubOrdered(_q_value, valueToAdd); }
++
++    Type operator++() Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(1) + 1; }
++    Type operator++(int) Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(1); }
++    Type operator--() Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(1) - 1; }
++    Type operator--(int) Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(1); }
++    Type operator+=(qptrdiff valueToAdd) Q_DECL_NOTHROW
++    { return fetchAndAddOrdered(valueToAdd) + valueToAdd; }
++    Type operator-=(qptrdiff valueToSub) Q_DECL_NOTHROW
++    { return fetchAndSubOrdered(valueToSub) - valueToSub; }
++
+ #ifdef QT_BASIC_ATOMIC_HAS_CONSTRUCTORS
+     QBasicAtomicPointer() = default;
+     constexpr QBasicAtomicPointer(Type value) Q_DECL_NOTHROW : _q_value(value) {}
+Index: qtbase/src/corelib/thread/qgenericatomic.h
+===================================================================
+--- qtbase.orig/src/corelib/thread/qgenericatomic.h
++++ qtbase/src/corelib/thread/qgenericatomic.h
+@@ -43,6 +43,7 @@
+ #define QGENERICATOMIC_H
+ 
+ #include <QtCore/qglobal.h>
++#include <QtCore/qtypeinfo.h>
+ 
+ QT_BEGIN_NAMESPACE
+ 
+@@ -60,7 +61,8 @@ QT_END_NAMESPACE
+ #define always_inline
+ #endif
+ 
+-template<typename T> struct QAtomicIntegerTraits { enum { IsInteger = 0 }; };
++template<int> struct QAtomicOpsSupport { enum { IsSupported = 0 }; };
++template<> struct QAtomicOpsSupport<4> { enum { IsSupported = 1 }; };
+ 
+ template <typename T> struct QAtomicAdditiveType
+ {
+@@ -140,6 +142,8 @@ template <typename BaseClass> struct QGe
+     static inline Q_DECL_CONSTEXPR bool isTestAndSetWaitFree() Q_DECL_NOTHROW;
+     template <typename T, typename X> static inline
+     bool testAndSetRelaxed(T &_q_value, X expectedValue, X newValue) Q_DECL_NOTHROW;
++    template <typename T, typename X> static inline
++    bool testAndSetRelaxed(T &_q_value, X expectedValue, X newValue, X *currentValue) Q_DECL_NOTHROW;
+ #endif
+ 
+     template <typename T, typename X> static inline always_inline
+@@ -164,6 +168,28 @@ template <typename BaseClass> struct QGe
+         return BaseClass::testAndSetRelaxed(_q_value, expectedValue, newValue);
+     }
+ 
++    template <typename T, typename X> static inline always_inline
++    bool testAndSetAcquire(T &_q_value, X expectedValue, X newValue, X *currentValue) Q_DECL_NOTHROW
++    {
++        bool tmp = BaseClass::testAndSetRelaxed(_q_value, expectedValue, newValue, currentValue);
++        BaseClass::acquireMemoryFence(_q_value);
++        return tmp;
++    }
++
++    template <typename T, typename X> static inline always_inline
++    bool testAndSetRelease(T &_q_value, X expectedValue, X newValue, X *currentValue) Q_DECL_NOTHROW
++    {
++        BaseClass::releaseMemoryFence(_q_value);
++        return BaseClass::testAndSetRelaxed(_q_value, expectedValue, newValue, currentValue);
++    }
++
++    template <typename T, typename X> static inline always_inline
++    bool testAndSetOrdered(T &_q_value, X expectedValue, X newValue, X *currentValue) Q_DECL_NOTHROW
++    {
++        BaseClass::orderedMemoryFence(_q_value);
++        return BaseClass::testAndSetRelaxed(_q_value, expectedValue, newValue, currentValue);
++    }
++
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreNative() Q_DECL_NOTHROW { return false; }
+     static inline Q_DECL_CONSTEXPR bool isFetchAndStoreWaitFree() Q_DECL_NOTHROW { return false; }
+ 
+@@ -234,6 +260,138 @@ template <typename BaseClass> struct QGe
+         BaseClass::orderedMemoryFence(_q_value);
+         return BaseClass::fetchAndAddRelaxed(_q_value, valueToAdd);
+     }
++
++    template <typename T> static inline always_inline
++    T fetchAndSubRelaxed(T &_q_value, typename QAtomicAdditiveType<T>::AdditiveT operand) Q_DECL_NOTHROW
++    {
++        // implement fetchAndSub on top of testAndSet
++        Q_FOREVER {
++            T tmp = BaseClass::load(_q_value);
++            if (BaseClass::testAndSetRelaxed(_q_value, tmp, T(tmp - operand)))
++                return tmp;
++        }
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndSubAcquire(T &_q_value, typename QAtomicAdditiveType<T>::AdditiveT operand) Q_DECL_NOTHROW
++    {
++        T tmp = BaseClass::fetchAndSubRelaxed(_q_value, operand);
++        BaseClass::acquireMemoryFence(_q_value);
++        return tmp;
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndSubRelease(T &_q_value, typename QAtomicAdditiveType<T>::AdditiveT operand) Q_DECL_NOTHROW
++    {
++        BaseClass::releaseMemoryFence(_q_value);
++        return BaseClass::fetchAndSubRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndSubOrdered(T &_q_value, typename QAtomicAdditiveType<T>::AdditiveT operand) Q_DECL_NOTHROW
++    {
++        BaseClass::orderedMemoryFence(_q_value);
++        return BaseClass::fetchAndSubRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndAndRelaxed(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        // implement fetchAndAnd on top of testAndSet
++        Q_FOREVER {
++            T tmp = BaseClass::load(_q_value);
++            if (BaseClass::testAndSetRelaxed(_q_value, tmp, T(tmp & operand)))
++                return tmp;
++        }
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndAndAcquire(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        T tmp = BaseClass::fetchAndAndRelaxed(_q_value, operand);
++        BaseClass::acquireMemoryFence(_q_value);
++        return tmp;
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndAndRelease(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::releaseMemoryFence(_q_value);
++        return BaseClass::fetchAndAndRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndAndOrdered(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::orderedMemoryFence(_q_value);
++        return BaseClass::fetchAndAndRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndOrRelaxed(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        // implement fetchAndOr on top of testAndSet
++        Q_FOREVER {
++            T tmp = BaseClass::load(_q_value);
++            if (BaseClass::testAndSetRelaxed(_q_value, tmp, T(tmp | operand)))
++                return tmp;
++        }
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndOrAcquire(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        T tmp = BaseClass::fetchAndOrRelaxed(_q_value, operand);
++        BaseClass::acquireMemoryFence(_q_value);
++        return tmp;
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndOrRelease(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::releaseMemoryFence(_q_value);
++        return BaseClass::fetchAndOrRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndOrOrdered(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::orderedMemoryFence(_q_value);
++        return BaseClass::fetchAndOrRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndXorRelaxed(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        // implement fetchAndXor on top of testAndSet
++        Q_FOREVER {
++            T tmp = BaseClass::load(_q_value);
++            if (BaseClass::testAndSetRelaxed(_q_value, tmp, T(tmp ^ operand)))
++                return tmp;
++        }
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndXorAcquire(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        T tmp = BaseClass::fetchAndXorRelaxed(_q_value, operand);
++        BaseClass::acquireMemoryFence(_q_value);
++        return tmp;
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndXorRelease(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::releaseMemoryFence(_q_value);
++        return BaseClass::fetchAndXorRelaxed(_q_value, operand);
++    }
++
++    template <typename T> static inline always_inline
++    T fetchAndXorOrdered(T &_q_value, typename QtPrivate::QEnableIf<QTypeInfo<T>::isIntegral, T>::Type operand) Q_DECL_NOTHROW
++    {
++        BaseClass::orderedMemoryFence(_q_value);
++        return BaseClass::fetchAndXorRelaxed(_q_value, operand);
++    }
+ };
+ 
+ #undef always_inline
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/char16_t/char16_t.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/char16_t/char16_t.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/char32_t/char32_t.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/char32_t/char32_t.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/char/char.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/char/char.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/int/int.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/int/int.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/long/long.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/long/long.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/qatomicinteger.pri
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/qatomicinteger.pri
+@@ -0,0 +1,7 @@
++isEmpty(TYPE): error("Project must define TYPE variable")
++
++CONFIG += testcase parallel_test
++QT = core testlib
++TARGET = tst_qatomicinteger_$$TYPE
++SOURCES = $$PWD/tst_qatomicinteger.cpp
++DEFINES += QATOMIC_TEST_TYPE=$$TYPE tst_QAtomicIntegerXX=tst_QAtomicInteger_$$TYPE
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/qatomicinteger.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/qatomicinteger.pro
+@@ -0,0 +1,19 @@
++TEMPLATE=subdirs
++SUBDIRS=\
++    char \
++    char16_t \
++    char32_t \
++    int \
++    long \
++    qlonglong \
++    qptrdiff \
++    quintptr \
++    qulonglong \
++    schar \
++    short \
++    uchar \
++    uint \
++    ulong \
++    ushort \
++    wchar_t \
++
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/qlonglong/qlonglong.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/qlonglong/qlonglong.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/qptrdiff/qptrdiff.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/qptrdiff/qptrdiff.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/quintptr/quintptr.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/quintptr/quintptr.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/qulonglong/qulonglong.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/qulonglong/qulonglong.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/schar/schar.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/schar/schar.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/short/short.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/short/short.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/tst_qatomicinteger.cpp
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/tst_qatomicinteger.cpp
+@@ -0,0 +1,821 @@
++/****************************************************************************
++**
++** Copyright (C) 2013 Intel Corporation
++** Contact: http://www.qt-project.org/legal
++**
++** This file is part of the test suite of the Qt Toolkit.
++**
++** $QT_BEGIN_LICENSE:LGPL$
++** Commercial License Usage
++** Licensees holding valid commercial Qt licenses may use this file in
++** accordance with the commercial license agreement provided with the
++** Software or, alternatively, in accordance with the terms contained in
++** a written agreement between you and Digia.  For licensing terms and
++** conditions see http://qt.digia.com/licensing.  For further information
++** use the contact form at http://qt.digia.com/contact-us.
++**
++** GNU Lesser General Public License Usage
++** Alternatively, this file may be used under the terms of the GNU Lesser
++** General Public License version 2.1 as published by the Free Software
++** Foundation and appearing in the file LICENSE.LGPL included in the
++** packaging of this file.  Please review the following information to
++** ensure the GNU Lesser General Public License version 2.1 requirements
++** will be met: http://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.
++**
++** In addition, as a special exception, Digia gives you certain additional
++** rights.  These rights are described in the Digia Qt LGPL Exception
++** version 1.1, included in the file LGPL_EXCEPTION.txt in this package.
++**
++** GNU General Public License Usage
++** Alternatively, this file may be used under the terms of the GNU
++** General Public License version 3.0 as published by the Free Software
++** Foundation and appearing in the file LICENSE.GPL included in the
++** packaging of this file.  Please review the following information to
++** ensure the GNU General Public License version 3.0 requirements will be
++** met: http://www.gnu.org/copyleft/gpl.html.
++**
++**
++** $QT_END_LICENSE$
++**
++****************************************************************************/
++
++#include <QtTest>
++#include <QAtomicInt>
++
++#include <limits>
++#include <limits.h>
++#include <wchar.h>
++
++#if !defined(Q_ATOMIC_INT32_IS_SUPPORTED)
++#  error "QAtomicInteger for 32-bit types must be supported!"
++#endif
++#if QT_POINTER_SIZE == 8 && !defined(Q_ATOMIC_INT64_IS_SUPPORTED)
++#  error "QAtomicInteger for 64-bit types must be supported on 64-bit builds!"
++#endif
++
++// always supported types:
++#define TYPE_SUPPORTED_int          1
++#define TYPE_SUPPORTED_uint         1
++#define TYPE_SUPPORTED_long         1
++#define TYPE_SUPPORTED_ulong        1
++#define TYPE_SUPPORTED_qptrdiff     1
++#define TYPE_SUPPORTED_quintptr     1
++#if (defined(__SIZEOF_WCHAR_T__) && (__SIZEOF_WCHAR_T__-0) > 2) \
++    || (defined(WCHAR_MAX) && (WCHAR_MAX-0 > 0x10000))
++#  define TYPE_SUPPORTED_wchar_t    1
++#endif
++#ifdef Q_COMPILER_UNICODE_STRINGS
++#  define TYPE_SUPPORTED_char32_t   1
++#endif
++
++#ifdef Q_ATOMIC_INT8_IS_SUPPORTED
++#  define TYPE_SUPPORTED_char       1
++#  define TYPE_SUPPORTED_uchar      1
++#  define TYPE_SUPPORTED_schar      1
++#endif
++#ifdef Q_ATOMIC_INT16_IS_SUPPORTED
++#  define TYPE_SUPPORTED_short      1
++#  define TYPE_SUPPORTED_ushort     1
++#  ifdef Q_COMPILER_UNICODE_STRINGS
++#    define TYPE_SUPPORTED_char16_t 1
++#  endif
++#  ifndef TYPE_SUPPORTED_wchar_t
++#    define TYPE_SUPPORTED_wchar_t  1
++#  endif
++#endif
++#ifdef Q_ATOMIC_INT64_IS_SUPPORTED
++#  define TYPE_SUPPORTED_qlonglong  1
++#  define TYPE_SUPPORTED_qulonglong 1
++#endif
++
++#ifdef Q_MOC_RUN
++#  define QATOMIC_TYPE_SUPPORTED(type)      1
++#else
++#  define QATOMIC_TYPE_SUPPORTED2(type)     TYPE_SUPPORTED_ ## type
++#  define QATOMIC_TYPE_SUPPORTED(type)      QATOMIC_TYPE_SUPPORTED2(type)
++#endif // Q_MOC_RUN
++
++#if QATOMIC_TYPE_SUPPORTED(QATOMIC_TEST_TYPE)
++#  define TEST_TYPE QATOMIC_TEST_TYPE
++#else
++#  define TEST_TYPE int
++#  define QATOMIC_TEST_NOT_SUPPORTED
++#endif
++
++#if defined(Q_CC_GNU) && !defined(Q_CC_INTEL)
++#  pragma GCC diagnostic ignored "-Wtype-limits"
++#  pragma GCC diagnostic ignored "-Wsign-compare"
++#endif
++#if defined(Q_CC_CLANG) && !defined(Q_CC_INTEL)
++#  pragma clang diagnostic ignored "-Wtautological-constant-out-of-range-compare"
++#endif
++
++typedef signed char schar;
++
++typedef TEST_TYPE Type;
++typedef Type T; // shorthand
++enum {
++    TypeIsUnsigned = Type(-1) > Type(0),
++    TypeIsSigned = !TypeIsUnsigned
++};
++
++template <bool> struct LargeIntTemplate;
++template <>     struct LargeIntTemplate<true>  { typedef quint64 Type; };
++template <>     struct LargeIntTemplate<false> { typedef qint64 Type; };
++typedef LargeIntTemplate<TypeIsUnsigned>::Type LargeInt;
++
++class tst_QAtomicIntegerXX : public QObject
++{
++    Q_OBJECT
++
++    void addData();
++
++private Q_SLOTS:
++    void initTestCase();
++    void static_checks();
++
++    void constructor_data() { addData(); }
++    void constructor();
++
++    void copy_data() { addData(); }
++    void copy();
++
++    void assign_data() { addData(); }
++    void assign();
++
++    void operatorInteger_data() { addData(); }
++    void operatorInteger();
++
++    void loadAcquireStoreRelease_data() { addData(); }
++    void loadAcquireStoreRelease();
++
++    void refDeref_data() { addData(); }
++    void refDeref();
++
++    void testAndSet_data() { addData(); }
++    void testAndSet();
++
++    void testAndSet3_data() { addData(); }
++    void testAndSet3();
++
++    void fetchAndStore_data() { addData(); }
++    void fetchAndStore();
++
++    void fetchAndAdd_data() { addData(); }
++    void fetchAndAdd();
++
++    void fetchAndSub_data() { addData(); }
++    void fetchAndSub();
++
++    void addSub_data() { addData(); }
++    void addSub();
++
++    void fetchAndOr_data() { addData(); }
++    void fetchAndOr();
++
++    void fetchAndAnd_data() { addData(); }
++    void fetchAndAnd();
++
++    void fetchAndXor_data() { addData(); }
++    void fetchAndXor();
++};
++
++template <bool> inline void booleanHelper() { }
++template <typename T> struct TypeInStruct { T type; };
++
++void tst_QAtomicIntegerXX::static_checks()
++{
++    Q_STATIC_ASSERT(sizeof(QAtomicInteger<T>) == sizeof(T));
++    Q_STATIC_ASSERT(Q_ALIGNOF(QAtomicInteger<T>) == Q_ALIGNOF(TypeInStruct<T>));
++
++    // statements with no effect
++    (void) QAtomicInteger<T>::isReferenceCountingNative();
++    (void) QAtomicInteger<T>::isReferenceCountingWaitFree();
++    (void) QAtomicInteger<T>::isTestAndSetNative();
++    (void) QAtomicInteger<T>::isTestAndSetWaitFree();
++    (void) QAtomicInteger<T>::isFetchAndStoreNative();
++    (void) QAtomicInteger<T>::isFetchAndStoreWaitFree();
++    (void) QAtomicInteger<T>::isFetchAndAddNative();
++    (void) QAtomicInteger<T>::isFetchAndAddWaitFree();
++
++#ifdef Q_COMPILER_CONSTEXPR
++    // this is a compile-time test only
++    booleanHelper<QAtomicInteger<T>::isReferenceCountingNative()>();
++    booleanHelper<QAtomicInteger<T>::isReferenceCountingWaitFree()>();
++    booleanHelper<QAtomicInteger<T>::isTestAndSetNative()>();
++    booleanHelper<QAtomicInteger<T>::isTestAndSetWaitFree()>();
++    booleanHelper<QAtomicInteger<T>::isFetchAndStoreNative()>();
++    booleanHelper<QAtomicInteger<T>::isFetchAndStoreWaitFree()>();
++    booleanHelper<QAtomicInteger<T>::isFetchAndAddNative()>();
++    booleanHelper<QAtomicInteger<T>::isFetchAndAddWaitFree()>();
++#endif
++}
++
++void tst_QAtomicIntegerXX::addData()
++{
++    typedef std::numeric_limits<T> Limits;
++    QTest::addColumn<LargeInt>("value");
++    QTest::newRow("0") << LargeInt(0);
++    QTest::newRow("+1") << LargeInt(1);
++    QTest::newRow("42") << LargeInt(42);
++    if (TypeIsSigned) {
++        QTest::newRow("-1") << qint64(-1);
++        QTest::newRow("-47") << qint64(-47);
++    }
++
++    // exercise bits
++    if (TypeIsSigned && Limits::min() < qint64(SCHAR_MIN))
++        QTest::newRow("int8_min") << qint64(SCHAR_MIN);
++    if (Limits::max() > LargeInt(SCHAR_MAX))
++        QTest::newRow("int8_max") << LargeInt(SCHAR_MAX);
++    if (Limits::max() > LargeInt(UCHAR_MAX))
++        QTest::newRow("uint8_max") << LargeInt(UCHAR_MAX);
++    if (TypeIsSigned && Limits::min() < -qint64(UCHAR_MAX))
++        QTest::newRow("-uint8_max") << -qint64(UCHAR_MAX);
++    if (Limits::max() > LargeInt(SHRT_MAX))
++        QTest::newRow("int16_max") << LargeInt(SHRT_MAX);
++    if (TypeIsSigned && Limits::min() < qint64(SHRT_MIN))
++        QTest::newRow("int16_min") << qint64(SHRT_MIN);
++    if (Limits::max() > LargeInt(USHRT_MAX))
++        QTest::newRow("uint16_max") << LargeInt(USHRT_MAX);
++    if (TypeIsSigned && Limits::min() < -qint64(USHRT_MAX))
++        QTest::newRow("-uint16_max") << -qint64(USHRT_MAX);
++    if (Limits::max() > LargeInt(INT_MAX))
++        QTest::newRow("int32_max") << LargeInt(INT_MAX);
++    if (TypeIsSigned && Limits::min() < qint64(INT_MIN))
++        QTest::newRow("int32_min") << qint64(INT_MIN);
++    if (Limits::max() > LargeInt(UINT_MAX))
++        QTest::newRow("uint32_max") << LargeInt(UINT_MAX);
++    if (Limits::max() > LargeInt(std::numeric_limits<qint64>::max()))
++        QTest::newRow("int64_max") << LargeInt(std::numeric_limits<qint64>::max());
++    if (TypeIsSigned && Limits::min() < -qint64(UINT_MAX))
++        QTest::newRow("-uint32_max") << -qint64(UINT_MAX);
++
++    if (TypeIsSigned)
++        QTest::newRow(QT_STRINGIFY(QATOMIC_TEST_TYPE) "_min") << qint64(Limits::min());
++    QTest::newRow(QT_STRINGIFY(QATOMIC_TEST_TYPE) "_max") << LargeInt(Limits::max());
++}
++
++void tst_QAtomicIntegerXX::initTestCase()
++{
++#ifdef QATOMIC_TEST_NOT_SUPPORTED
++    QSKIP("QAtomicInteger<" QT_STRINGIFY(QATOMIC_TEST_TYPE) "> is not supported on this platform");
++#endif
++}
++
++void tst_QAtomicIntegerXX::constructor()
++{
++    QFETCH(LargeInt, value);
++
++    QAtomicInteger<T> atomic(value);
++    QCOMPARE(atomic.load(), T(value));
++
++    QAtomicInteger<T> atomic2 = value;
++    QCOMPARE(atomic2.load(), T(value));
++
++    QVERIFY(atomic.load() >= std::numeric_limits<T>::min());
++    QVERIFY(atomic.load() <= std::numeric_limits<T>::max());
++}
++
++void tst_QAtomicIntegerXX::copy()
++{
++    QFETCH(LargeInt, value);
++
++    QAtomicInteger<T> atomic(value);
++    QAtomicInteger<T> copy(atomic);
++    QCOMPARE(copy.load(), atomic.load());
++
++    QAtomicInteger<T> copy2 = atomic;
++    QCOMPARE(copy2.load(), atomic.load());
++
++    // move
++    QAtomicInteger<T> copy3(qMove(copy));
++    QCOMPARE(copy3.load(), atomic.load());
++
++    QAtomicInteger<T> copy4 = qMove(copy2);
++    QCOMPARE(copy4.load(), atomic.load());
++}
++
++void tst_QAtomicIntegerXX::assign()
++{
++    QFETCH(LargeInt, value);
++
++    QAtomicInteger<T> atomic(value);
++    QAtomicInteger<T> copy;
++    copy = atomic;
++    QCOMPARE(copy.load(), atomic.load());
++
++    QAtomicInteger<T> copy2;
++    copy2 = atomic;  // operator=(const QAtomicInteger &)
++    QCOMPARE(copy2.load(), atomic.load());
++
++    QAtomicInteger<T> copy2bis;
++    copy2bis = atomic.load(); // operator=(T)
++    QCOMPARE(copy2bis.load(), atomic.load());
++
++    // move
++    QAtomicInteger<T> copy3;
++    copy3 = qMove(copy);
++    QCOMPARE(copy3.load(), atomic.load());
++
++    QAtomicInteger<T> copy4;
++    copy4 = qMove(copy2);
++    QCOMPARE(copy4.load(), atomic.load());
++}
++
++void tst_QAtomicIntegerXX::operatorInteger()
++{
++    QFETCH(LargeInt, value);
++
++    QAtomicInteger<T> atomic(value);
++    T val2 = atomic;
++    QCOMPARE(val2, atomic.load());
++    QCOMPARE(val2, T(value));
++}
++
++void tst_QAtomicIntegerXX::loadAcquireStoreRelease()
++{
++    QFETCH(LargeInt, value);
++
++    QAtomicInteger<T> atomic(value);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    atomic.storeRelease(~value);
++    QCOMPARE(atomic.loadAcquire(), T(~value));
++
++    atomic.storeRelease(value);
++    QCOMPARE(atomic.load(), T(value));
++}
++
++void tst_QAtomicIntegerXX::refDeref()
++{
++    QFETCH(LargeInt, value);
++    T nextValue = T(value + 1);
++    T prevValue = T(value - 1);
++
++    QAtomicInteger<T> atomic(value);
++    QCOMPARE(atomic.ref(), (nextValue != 0));
++    QCOMPARE(atomic.load(), nextValue);
++    QCOMPARE(atomic.deref(), (value != 0));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.deref(), (prevValue != 0));
++    QCOMPARE(atomic.load(), prevValue);
++    QCOMPARE(atomic.ref(), (value != 0));
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(++atomic, nextValue);
++    QCOMPARE(--atomic, T(value));
++    QCOMPARE(--atomic, prevValue);
++    QCOMPARE(++atomic, T(value));
++
++    QCOMPARE(atomic++, T(value));
++    QCOMPARE(atomic--, nextValue);
++    QCOMPARE(atomic--, T(value));
++    QCOMPARE(atomic++, prevValue);
++    QCOMPARE(atomic.load(), T(value));
++}
++
++void tst_QAtomicIntegerXX::testAndSet()
++{
++    QFETCH(LargeInt, value);
++    T newValue = ~T(value);
++    QAtomicInteger<T> atomic(value);
++
++    QVERIFY(atomic.testAndSetRelaxed(value, newValue));
++    QCOMPARE(atomic.load(), newValue);
++    QVERIFY(!atomic.testAndSetRelaxed(value, newValue));
++    QVERIFY(atomic.testAndSetRelaxed(newValue, value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QVERIFY(atomic.testAndSetAcquire(value, newValue));
++    QCOMPARE(atomic.load(), newValue);
++    QVERIFY(!atomic.testAndSetAcquire(value, newValue));
++    QVERIFY(atomic.testAndSetAcquire(newValue, value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QVERIFY(atomic.testAndSetRelease(value, newValue));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QVERIFY(!atomic.testAndSetRelease(value, newValue));
++    QVERIFY(atomic.testAndSetRelease(newValue, value));
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    QVERIFY(atomic.testAndSetOrdered(value, newValue));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QVERIFY(!atomic.testAndSetOrdered(value, newValue));
++    QVERIFY(atomic.testAndSetOrdered(newValue, value));
++    QCOMPARE(atomic.loadAcquire(), T(value));
++}
++
++void tst_QAtomicIntegerXX::testAndSet3()
++{
++    QFETCH(LargeInt, value);
++    T newValue = ~T(value);
++    T oldValue;
++    QAtomicInteger<T> atomic(value);
++
++    QVERIFY(atomic.testAndSetRelaxed(value, newValue, oldValue));
++    QCOMPARE(atomic.load(), newValue);
++    QVERIFY(!atomic.testAndSetRelaxed(value, newValue, oldValue));
++    QCOMPARE(oldValue, newValue);
++    QVERIFY(atomic.testAndSetRelaxed(newValue, value, oldValue));
++    QCOMPARE(atomic.load(), T(value));
++
++    QVERIFY(atomic.testAndSetAcquire(value, newValue, oldValue));
++    QCOMPARE(atomic.load(), newValue);
++    QVERIFY(!atomic.testAndSetAcquire(value, newValue, oldValue));
++    QCOMPARE(oldValue, newValue);
++    QVERIFY(atomic.testAndSetAcquire(newValue, value, oldValue));
++    QCOMPARE(atomic.load(), T(value));
++
++    QVERIFY(atomic.testAndSetRelease(value, newValue, oldValue));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QVERIFY(!atomic.testAndSetRelease(value, newValue, oldValue));
++    QCOMPARE(oldValue, newValue);
++    QVERIFY(atomic.testAndSetRelease(newValue, value, oldValue));
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    QVERIFY(atomic.testAndSetOrdered(value, newValue, oldValue));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QVERIFY(!atomic.testAndSetOrdered(value, newValue, oldValue));
++    QCOMPARE(oldValue, newValue);
++    QVERIFY(atomic.testAndSetOrdered(newValue, value, oldValue));
++    QCOMPARE(atomic.loadAcquire(), T(value));
++}
++
++void tst_QAtomicIntegerXX::fetchAndStore()
++{
++    QFETCH(LargeInt, value);
++    T newValue = ~T(value);
++    QAtomicInteger<T> atomic(value);
++
++    QCOMPARE(atomic.fetchAndStoreRelaxed(newValue), T(value));
++    QCOMPARE(atomic.load(), newValue);
++    QCOMPARE(atomic.fetchAndStoreRelaxed(value), newValue);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndStoreAcquire(newValue), T(value));
++    QCOMPARE(atomic.load(), newValue);
++    QCOMPARE(atomic.fetchAndStoreAcquire(value), newValue);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndStoreRelease(newValue), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QCOMPARE(atomic.fetchAndStoreRelease(value), newValue);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    QCOMPARE(atomic.fetchAndStoreOrdered(newValue), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue);
++    QCOMPARE(atomic.fetchAndStoreOrdered(value), newValue);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++}
++
++void tst_QAtomicIntegerXX::fetchAndAdd()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    // note: this test has undefined behavior for signed max and min
++    T parcel1 = 42;
++    T parcel2 = T(0-parcel1);
++    T newValue1 = T(value) + parcel1;
++    T newValue2 = T(value) + parcel2;
++
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddRelease(parcel1), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue1);
++    QCOMPARE(atomic.fetchAndAddRelease(parcel2), newValue1);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++    QCOMPARE(atomic.fetchAndAddRelease(parcel2), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue2);
++    QCOMPARE(atomic.fetchAndAddRelease(parcel1), newValue2);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel1), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue1);
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel2), newValue1);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel2), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue2);
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel1), newValue2);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    // operator+=
++    QCOMPARE(atomic += parcel1, newValue1);
++    QCOMPARE(atomic += parcel2, T(value));
++    QCOMPARE(atomic += parcel2, newValue2);
++    QCOMPARE(atomic += parcel1, T(value));
++}
++
++void tst_QAtomicIntegerXX::fetchAndSub()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    // note: this test has undefined behavior for signed max and min
++    T parcel1 = 42;
++    T parcel2 = T(0-parcel1);
++    T newValue1 = T(value) - parcel1;
++    T newValue2 = T(value) - parcel2;
++
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndSubRelease(parcel1), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue1);
++    QCOMPARE(atomic.fetchAndSubRelease(parcel2), newValue1);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelease(parcel2), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue2);
++    QCOMPARE(atomic.fetchAndSubRelease(parcel1), newValue2);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel1), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue1);
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel2), newValue1);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel2), T(value));
++    QCOMPARE(atomic.loadAcquire(), newValue2);
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel1), newValue2);
++    QCOMPARE(atomic.loadAcquire(), T(value));
++
++    // operator-=
++    QCOMPARE(atomic -= parcel1, newValue1);
++    QCOMPARE(atomic -= parcel2, T(value));
++    QCOMPARE(atomic -= parcel2, newValue2);
++    QCOMPARE(atomic -= parcel1, T(value));
++}
++
++void tst_QAtomicIntegerXX::addSub()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    // note: this test has undefined behavior for signed max and min
++    T parcel1 = 42;
++    T parcel2 = T(0-parcel1);
++    T newValue1 = T(value) + parcel1;
++    T newValue2 = T(value) - parcel1;
++
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel1), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel2), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelaxed(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddRelaxed(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel1), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel2), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubAcquire(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddAcquire(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddRelease(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubRelease(parcel1), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelease(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddRelease(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddRelease(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubRelease(parcel2), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubRelease(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddRelease(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel1), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel1), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel1), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue2);
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel2), newValue2);
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndSubOrdered(parcel2), T(value));
++    QCOMPARE(atomic.load(), newValue1);
++    QCOMPARE(atomic.fetchAndAddOrdered(parcel2), newValue1);
++    QCOMPARE(atomic.load(), T(value));
++
++    // operator+= and operator-=
++    QCOMPARE(atomic += parcel1, newValue1);
++    QCOMPARE(atomic -= parcel1, T(value));
++    QCOMPARE(atomic -= parcel1, newValue2);
++    QCOMPARE(atomic += parcel1, T(value));
++    QCOMPARE(atomic += parcel2, newValue2);
++    QCOMPARE(atomic -= parcel2, T(value));
++    QCOMPARE(atomic -= parcel2, newValue1);
++    QCOMPARE(atomic += parcel2, T(value));
++}
++
++void tst_QAtomicIntegerXX::fetchAndOr()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    T zero = 0;
++    T one = 1;
++    T minusOne = T(~0);
++
++    QCOMPARE(atomic.fetchAndOrRelaxed(zero), T(value));
++    QCOMPARE(atomic.fetchAndOrRelaxed(one), T(value));
++    QCOMPARE(atomic.load(), T(value | 1));
++    QCOMPARE(atomic.fetchAndOrRelaxed(minusOne), T(value | 1));
++    QCOMPARE(atomic.load(), minusOne);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndOrAcquire(zero), T(value));
++    QCOMPARE(atomic.fetchAndOrAcquire(one), T(value));
++    QCOMPARE(atomic.load(), T(value | 1));
++    QCOMPARE(atomic.fetchAndOrAcquire(minusOne), T(value | 1));
++    QCOMPARE(atomic.load(), minusOne);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndOrRelease(zero), T(value));
++    QCOMPARE(atomic.fetchAndOrRelease(one), T(value));
++    QCOMPARE(atomic.load(), T(value | 1));
++    QCOMPARE(atomic.fetchAndOrRelease(minusOne), T(value | 1));
++    QCOMPARE(atomic.load(), minusOne);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndOrOrdered(zero), T(value));
++    QCOMPARE(atomic.fetchAndOrOrdered(one), T(value));
++    QCOMPARE(atomic.load(), T(value | 1));
++    QCOMPARE(atomic.fetchAndOrOrdered(minusOne), T(value | 1));
++    QCOMPARE(atomic.load(), minusOne);
++
++    atomic.store(value);
++    QCOMPARE(atomic |= zero, T(value));
++    QCOMPARE(atomic |= one, T(value | 1));
++    QCOMPARE(atomic |= minusOne, minusOne);
++}
++
++void tst_QAtomicIntegerXX::fetchAndAnd()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    T zero = 0;
++    T f = 0xf;
++    T minusOne = T(~0);
++
++    QCOMPARE(atomic.fetchAndAndRelaxed(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAndRelaxed(f), T(value));
++    QCOMPARE(atomic.load(), T(value & 0xf));
++    QCOMPARE(atomic.fetchAndAndRelaxed(zero), T(value & 0xf));
++    QCOMPARE(atomic.load(), zero);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndAndAcquire(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAndAcquire(f), T(value));
++    QCOMPARE(atomic.load(), T(value & 0xf));
++    QCOMPARE(atomic.fetchAndAndAcquire(zero), T(value & 0xf));
++    QCOMPARE(atomic.load(), zero);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndAndRelease(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAndRelease(f), T(value));
++    QCOMPARE(atomic.load(), T(value & 0xf));
++    QCOMPARE(atomic.fetchAndAndRelease(zero), T(value & 0xf));
++    QCOMPARE(atomic.load(), zero);
++
++    atomic.store(value);
++    QCOMPARE(atomic.fetchAndAndOrdered(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndAndOrdered(f), T(value));
++    QCOMPARE(atomic.load(), T(value & 0xf));
++    QCOMPARE(atomic.fetchAndAndOrdered(zero), T(value & 0xf));
++    QCOMPARE(atomic.load(), zero);
++
++    atomic.store(value);
++    QCOMPARE(atomic &= minusOne, T(value));
++    QCOMPARE(atomic &= f, T(value & 0xf));
++    QCOMPARE(atomic &= zero, zero);
++}
++
++void tst_QAtomicIntegerXX::fetchAndXor()
++{
++    QFETCH(LargeInt, value);
++    QAtomicInteger<T> atomic(value);
++
++    T zero = 0;
++    T pattern = T(Q_UINT64_C(0xcccccccccccccccc));
++    T minusOne = T(~0);
++
++    QCOMPARE(atomic.fetchAndXorRelaxed(zero), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorRelaxed(pattern), T(value));
++    QCOMPARE(atomic.load(), T(value ^ pattern));
++    QCOMPARE(atomic.fetchAndXorRelaxed(pattern), T(value ^ pattern));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorRelaxed(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(~value));
++    QCOMPARE(atomic.fetchAndXorRelaxed(minusOne), T(~value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndXorAcquire(zero), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorAcquire(pattern), T(value));
++    QCOMPARE(atomic.load(), T(value ^ pattern));
++    QCOMPARE(atomic.fetchAndXorAcquire(pattern), T(value ^ pattern));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorAcquire(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(~value));
++    QCOMPARE(atomic.fetchAndXorAcquire(minusOne), T(~value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndXorRelease(zero), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorRelease(pattern), T(value));
++    QCOMPARE(atomic.load(), T(value ^ pattern));
++    QCOMPARE(atomic.fetchAndXorRelease(pattern), T(value ^ pattern));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorRelease(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(~value));
++    QCOMPARE(atomic.fetchAndXorRelease(minusOne), T(~value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic.fetchAndXorOrdered(zero), T(value));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorOrdered(pattern), T(value));
++    QCOMPARE(atomic.load(), T(value ^ pattern));
++    QCOMPARE(atomic.fetchAndXorOrdered(pattern), T(value ^ pattern));
++    QCOMPARE(atomic.load(), T(value));
++    QCOMPARE(atomic.fetchAndXorOrdered(minusOne), T(value));
++    QCOMPARE(atomic.load(), T(~value));
++    QCOMPARE(atomic.fetchAndXorOrdered(minusOne), T(~value));
++    QCOMPARE(atomic.load(), T(value));
++
++    QCOMPARE(atomic ^= zero, T(value));
++    QCOMPARE(atomic ^= pattern, T(value ^ pattern));
++    QCOMPARE(atomic ^= pattern, T(value));
++    QCOMPARE(atomic ^= minusOne, T(~value));
++    QCOMPARE(atomic ^= minusOne, T(value));
++}
++
++#include "tst_qatomicinteger.moc"
++
++QTEST_APPLESS_MAIN(tst_QAtomicIntegerXX)
++
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/uchar/uchar.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/uchar/uchar.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/uint/uint.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/uint/uint.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/ulong/ulong.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/ulong/ulong.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/ushort/ushort.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/ushort/ushort.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicinteger/wchar_t/wchar_t.pro
+===================================================================
+--- /dev/null
++++ qtbase/tests/auto/corelib/thread/qatomicinteger/wchar_t/wchar_t.pro
+@@ -0,0 +1,2 @@
++TYPE = $$basename(PWD)
++include(../qatomicinteger.pri)
+Index: qtbase/tests/auto/corelib/thread/qatomicint/tst_qatomicint.cpp
+===================================================================
+--- qtbase.orig/tests/auto/corelib/thread/qatomicint/tst_qatomicint.cpp
++++ qtbase/tests/auto/corelib/thread/qatomicint/tst_qatomicint.cpp
+@@ -84,6 +84,8 @@ private slots:
+     void fetchAndAdd_data();
+     void fetchAndAdd();
+ 
++    void operators();
++
+     // stress tests
+     void testAndSet_loop();
+     void fetchAndAdd_loop();
+@@ -99,10 +101,6 @@ static inline void assemblyMarker(void *
+     puts((char *)ptr + I);
+ }
+ 
+-QT_BEGIN_NAMESPACE
+-template <typename T> class QBasicAtomicInteger; // even if it this class isn't supported
+-QT_END_NAMESPACE
+-
+ template <typename  T, typename Atomic>
+ static void warningFreeHelperTemplate()
+ {
+@@ -185,7 +183,7 @@ void tst_QAtomicInt::warningFreeHelper()
+     qFatal("This code is bogus, and shouldn't be run. We're looking for compiler warnings only.");
+     warningFreeHelperTemplate<int, QBasicAtomicInt>();
+ 
+-#ifdef Q_ATOMIC_INT32_IS_SUPPORTED
++    // 32-bit are always supported:
+     warningFreeHelperTemplate<int, QBasicAtomicInteger<int> >();
+     warningFreeHelperTemplate<unsigned int, QBasicAtomicInteger<unsigned int> >();
+     constexprFunctionsHelperTemplate<QBasicAtomicInteger<int> >();
+@@ -194,7 +192,18 @@ void tst_QAtomicInt::warningFreeHelper()
+     warningFreeHelperTemplate<qint16, QBasicAtomicInteger<char32_t> >();
+     constexprFunctionsHelperTemplate<QBasicAtomicInteger<char32_t> >();
+ # endif
+-#endif
++
++    // pointer-sized integers are always supported:
++    warningFreeHelperTemplate<int, QBasicAtomicInteger<qptrdiff> >();
++    warningFreeHelperTemplate<unsigned int, QBasicAtomicInteger<quintptr> >();
++    constexprFunctionsHelperTemplate<QBasicAtomicInteger<qptrdiff> >();
++    constexprFunctionsHelperTemplate<QBasicAtomicInteger<quintptr> >();
++
++    // long is always supported because it's either 32-bit or pointer-sized:
++    warningFreeHelperTemplate<int, QBasicAtomicInteger<long int> >();
++    warningFreeHelperTemplate<unsigned int, QBasicAtomicInteger<unsigned long int> >();
++    constexprFunctionsHelperTemplate<QBasicAtomicInteger<long int> >();
++    constexprFunctionsHelperTemplate<QBasicAtomicInteger<unsigned long int> >();
+ 
+ #ifdef Q_ATOMIC_INT16_IS_SUPPORTED
+     warningFreeHelperTemplate<qint16, QBasicAtomicInteger<qint16> >();
+@@ -533,6 +542,43 @@ void tst_QAtomicInt::testAndSet()
+         QAtomicInt atomic = value;
+         QTEST(atomic.testAndSetOrdered(expected, newval) ? 1 : 0, "result");
+     }
++
++#ifdef Q_ATOMIC_INT32_IS_SUPPORTED
++    QFETCH(int, result);
++    // the new implementation has the version that loads the current value
++
++    {
++        QAtomicInt atomic = value;
++        int currentval = 0xdeadbeef;
++        QCOMPARE(atomic.testAndSetRelaxed(expected, newval, currentval), result);
++        if (!result)
++            QCOMPARE(currentval, value);
++    }
++
++    {
++        QAtomicInt atomic = value;
++        int currentval = 0xdeadbeef;
++        QCOMPARE(atomic.testAndSetAcquire(expected, newval, currentval), result);
++        if (!result)
++            QCOMPARE(currentval, value);
++    }
++
++    {
++        QAtomicInt atomic = value;
++        int currentval = 0xdeadbeef;
++        QCOMPARE(atomic.testAndSetRelease(expected, newval, currentval), result);
++        if (!result)
++            QCOMPARE(currentval, value);
++    }
++
++    {
++        QAtomicInt atomic = value;
++        int currentval = 0xdeadbeef;
++        QCOMPARE(atomic.testAndSetOrdered(expected, newval, currentval), result);
++        if (!result)
++            QCOMPARE(currentval, value);
++    }
++#endif
+ }
+ 
+ void tst_QAtomicInt::isFetchAndStoreNative()
+@@ -763,6 +809,58 @@ void tst_QAtomicInt::fetchAndAdd()
+     }
+ }
+ 
++void tst_QAtomicInt::operators()
++{
++    {
++        // Test that QBasicAtomicInt also has operator= and cast operators
++        // We've been using them for QAtomicInt elsewhere
++        QBasicAtomicInt atomic = Q_BASIC_ATOMIC_INITIALIZER(0);
++        atomic = 1;
++        QCOMPARE(int(atomic), 1);
++    }
++
++    QAtomicInt atomic = 0;
++    int x = ++atomic;
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 1);
++
++    x = atomic++;
++    QCOMPARE(int(atomic), x + 1);
++    QCOMPARE(int(atomic), 2);
++
++    x = atomic--;
++    QCOMPARE(int(atomic), x - 1);
++    QCOMPARE(int(atomic), 1);
++
++    x = --atomic;
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 0);
++
++    x = (atomic += 1);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 1);
++
++    x = (atomic -= 1);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 0);
++
++    x = (atomic |= 0xf);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 0xf);
++
++    x = (atomic &= 0x17);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 7);
++
++    x = (atomic ^= 0x14);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 0x13);
++
++    x = (atomic ^= atomic);
++    QCOMPARE(int(atomic), x);
++    QCOMPARE(int(atomic), 0);
++}
++
+ void tst_QAtomicInt::testAndSet_loop()
+ {
+     QTime stopWatch;
+Index: qtbase/tests/auto/corelib/thread/qatomicpointer/tst_qatomicpointer.cpp
+===================================================================
+--- qtbase.orig/tests/auto/corelib/thread/qatomicpointer/tst_qatomicpointer.cpp
++++ qtbase/tests/auto/corelib/thread/qatomicpointer/tst_qatomicpointer.cpp
+@@ -70,6 +70,8 @@ private slots:
+ 
+     void constAndVolatile();
+     void forwardDeclared();
++
++    void operators();
+ private:
+     static void warningFreeHelper();
+ };
+@@ -664,5 +666,56 @@ void tst_QAtomicPointer::forwardDeclared
+     QVERIFY(true);
+ }
+ 
++template <typename T> static void operators_helper()
++{
++    typedef T *Ptr;
++    T array[3] = {};
++    Ptr zero = array;
++    Ptr one = array + 1;
++    Ptr two = array + 2;
++
++    {
++        // Test that QBasicAtomicPointer also has operator= and cast operators
++        // We've been using them for QAtomicPointer<T> elsewhere
++        QBasicAtomicPointer<T> atomic = Q_BASIC_ATOMIC_INITIALIZER(0);
++        atomic = one;
++        QCOMPARE(Ptr(atomic), one);
++    }
++
++    QAtomicPointer<T> atomic = zero;
++    Ptr x = ++atomic;
++    QCOMPARE(Ptr(atomic), x);
++    QCOMPARE(Ptr(atomic), one);
++
++    x = atomic++;
++    QCOMPARE(Ptr(atomic), x + 1);
++    QCOMPARE(Ptr(atomic), two);
++
++    x = atomic--;
++    QCOMPARE(Ptr(atomic), x - 1);
++    QCOMPARE(Ptr(atomic), one);
++
++    x = --atomic;
++    QCOMPARE(Ptr(atomic), x);
++    QCOMPARE(Ptr(atomic), zero);
++
++    x = (atomic += 1);
++    QCOMPARE(Ptr(atomic), x);
++    QCOMPARE(Ptr(atomic), one);
++
++    x = (atomic -= 1);
++    QCOMPARE(Ptr(atomic), x);
++    QCOMPARE(Ptr(atomic), zero);
++}
++
++struct Big { double d[10]; };
++void tst_QAtomicPointer::operators()
++{
++    operators_helper<char>();
++    operators_helper<int>();
++    operators_helper<double>();
++    operators_helper<Big>();
++}
++
+ QTEST_APPLESS_MAIN(tst_QAtomicPointer)
+ #include "tst_qatomicpointer.moc"
+Index: qtbase/tests/auto/corelib/thread/thread.pro
+===================================================================
+--- qtbase.orig/tests/auto/corelib/thread/thread.pro
++++ qtbase/tests/auto/corelib/thread/thread.pro
+@@ -1,6 +1,7 @@
+ TEMPLATE=subdirs
+ SUBDIRS=\
+     qatomicint \
++    qatomicinteger \
+     qatomicpointer \
+     qresultstore \
+     qfuture \
+Index: qtbase/src/corelib/global/qtypeinfo.h
+===================================================================
+--- qtbase.orig/src/corelib/global/qtypeinfo.h
++++ qtbase/src/corelib/global/qtypeinfo.h
+@@ -39,7 +39,7 @@
+ **
+ ****************************************************************************/
+ 
+-#include <QtCore/qglobal.h>
++#include <QtCore/qtypetraits.h>
+ 
+ #ifndef QTYPEINFO_H
+ #define QTYPEINFO_H
+@@ -61,6 +61,7 @@ public:
+     enum {
+         isPointer = false,
+         isComplex = true,
++        isIntegral = QtPrivate::is_integral<T>::value,
+         isStatic = true,
+         isLarge = (sizeof(T)>sizeof(void*)),
+         isDummy = false,
+@@ -180,6 +181,7 @@ public: \
+         isStatic = (((FLAGS) & (Q_MOVABLE_TYPE | Q_PRIMITIVE_TYPE)) == 0), \
+         isLarge = (sizeof(TYPE)>sizeof(void*)), \
+         isPointer = false, \
++        isIntegral = QtPrivate::is_integral< TYPE >::value, \
+         isDummy = (((FLAGS) & Q_DUMMY_TYPE) != 0), \
+         sizeOf = sizeof(TYPE) \
+     }; \

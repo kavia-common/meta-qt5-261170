@@ -23,6 +23,17 @@ SRC_URI += " \
     file://0023-configure-make-freetype-a-configurable-option.patch \
     file://0024-Use-OE_QMAKE_PATH_EXTERNAL_HOST_BINS-to-determine-pa.patch \
     file://0025-force-setting-of-MODULE_SYNCQT_DIR-correctly.patch \
+    file://0001-Backport-QObject-allow-connecting-to-functors-with-a.patch;striplevel=3 \
+    file://0001-backport-qjsonvalue-toInt-function.patch \
+    file://0001-backport-QLoggingCategory-feature-addon.patch \
+    file://0001-Backport-Introduce-QAtomicInteger-T-and-derive-QAtom_new-a989646a246882945508b89cf61ca710.patch;striplevel=3 \
+    file://0001-backport-QCommandLineParser-feature-addon.patch \
+    file://0001-backport-QVersionNumber-feature-from_addon.patch \
+    file://0001-backport-QLoggingCategory-enhacement.patch \
+    file://0001-backport-QAtomic-feature-enhacement.patch \
+    file://0001-fix_cmake_path_for_mkspec.patch \
+    file://0001-Backport-QObject-Not-to-Destroy-SlotObject-inside-lock.patch \
+    file://0001-Backport-QDbus_Fix_of_Losing_Valid_DBus_Obj_After_UnregisterObject.patch \
 "
 SRC_URI_append_dunfell = " file://gcc9-foreach.patch;striplevel=3"
 SRC_URI_append_dunfell = " file://0026_patches_for_openssl_11.patch"

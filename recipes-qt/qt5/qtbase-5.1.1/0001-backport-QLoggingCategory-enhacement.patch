@@ -1,0 +1,604 @@
+From 7123c6bb767e1f8e64a483a490eb9e03d646789f Mon Sep 17 00:00:00 2001
+From: Karunakaran A <karunakaran_amirthalingam@comcast.com>
+Date: Tue, 21 Nov 2020 17:15:13 +0000
+Subject: [PATCH] Backport: QLoggingCategory enhancement to 5.1.1 from 5.2 for Sky Initiative 
+---
+commit 9ff81bdc1ab4e3d14914192cd63ae625a507fe90
+Author: hjk <hjk121@nokiamail.com>
+Date:   Fri Sep 27 13:22:59 2013 +0200
+
+    Use a pimpl in QLoggingCategory
+
+    With the usual pros/cons. Cleans up the publicly visible
+    interface and gives some headroom for further extensions.
+
+    Change-Id: I7237b1fd2a22c66574d1b7e532d99137bb56ce1d
+    Reviewed-by: Kai Koehne <kai.koehne@digia.com>
+
+commit 32f27b4367c4e042a3f0cda671579494e31c1d69
+Author: hjk <hjk121@nokiamail.com>
+Date:   Fri Sep 27 13:37:37 2013 +0200
+
+    Replace QLoggingCategory::isEnabled by non-template functions
+
+    This yields the same results as previously and is more in line
+    with existing interfaces.
+
+    Change-Id: I0bf0372bf18f3bfde579385cddbe594bf71e3c52
+    Reviewed-by: Thiago Macieira <thiago.macieira@intel.com>
+    Reviewed-by: Jerome Pasion <jerome.pasion@digia.com>
+
+commit 7a47aebe9ed41d6cd9c9bcd45758d4d553668e99
+Author: hjk <hjk121@nokiamail.com>
+Date:   Thu Oct 10 17:06:37 2013 +0200
+
+    Let QLoggingCategory::defaultCategory return a pointer
+
+    The pointer can be null. Going trough the reference invokes undefined
+    behavior here.
+
+    Change-Id: Ia84e4e732cdcbbaee0f5f0679765d18069ea8b2d
+    Reviewed-by: Kai Koehne <kai.koehne@digia.com>
+---
+https://github.com/qt/qtbase/commit/9ff81bdc1ab4e3d14914192cd63ae625a507fe90
+https://github.com/qt/qtbase/commit/32f27b4367c4e042a3f0cda671579494e31c1d69
+https://github.com/qt/qtbase/commit/7a47aebe9ed41d6cd9c9bcd45758d4d553668e99
+---
+Index: qtbase/src/corelib/doc/snippets/qloggingcategory/main.cpp
+===================================================================
+--- qtbase.orig/src/corelib/doc/snippets/qloggingcategory/main.cpp
++++ qtbase/src/corelib/doc/snippets/qloggingcategory/main.cpp
+@@ -73,7 +73,7 @@ void main(int argc, char *argv[])
+ 
+ //![2]
+     // don't run the expensive code if the string won't print
+-    if (QT_DRIVER_USB().isEnabled<QtDebugMsg>()) {
++    if (QT_DRIVER_USB().isDebugEnabled()) {
+         QStringList items;
+         foreach (const UsbEntry &entry, usbEntries())
+             items << QString("%1 (%2)").arg(entry.id, entry.classtype);
+Index: qtbase/src/corelib/global/qlogging.cpp
+===================================================================
+--- qtbase.orig/src/corelib/global/qlogging.cpp
++++ qtbase/src/corelib/global/qlogging.cpp
+@@ -906,7 +906,7 @@ static void qt_message_print(QtMsgType m
+ #ifndef QT_BOOTSTRAPPED
+     // qDebug, qWarning, ... macros do not check whether category is enabled
+     if (!context.category || (strcmp(context.category, "default") == 0)) {
+-        if (!QLoggingCategory::defaultCategory().isEnabled(msgType))
++        if (!QLoggingCategory::defaultCategory()->isEnabled(msgType))
+             return;
+     }
+ #endif
+Index: qtbase/src/corelib/io/qloggingcategory.cpp
+===================================================================
+--- qtbase.orig/src/corelib/io/qloggingcategory.cpp
++++ qtbase/src/corelib/io/qloggingcategory.cpp
+@@ -70,23 +70,22 @@ Q_GLOBAL_STATIC_WITH_ARGS(QLoggingCatego
+ 
+     \section1 Checking category configuration
+ 
+-    QLoggingCategory provides two isEnabled methods, a template one and a
+-    non-template one, for checking whether the current category is enabled.
+-    The template version checks for the most common case that no special rules
+-    are applied in inline code, and should be preferred:
+-
+-    \snippet qloggingcategory/main.cpp 2
+-
+-    Note that qCDebug() prevents arguments from being evaluated
+-    if the string won't print, so calling isEnabled explicitly is not needed:
+-    \l isEnabled().
++    QLoggingCategory provides a generic \l isEnabled() and message
++    type dependent \l isDebugEnabled(), \l isWarningEnabled(),
++    \l isCriticalEnabled() and \l isTraceEnabled()
++    methods for checking whether the current category is enabled.
++
++    \note The qCDebug(), qCWarning(), qCCritical(), qCTrace() and
++    qCTraceGuard() macros prevent arguments from being evaluated if the
++    respective message types are not enabled for the category, so explicit
++    checking is not needed:
+ 
+     \snippet qloggingcategory/main.cpp 3
+ 
+     \section1 Default configuration
+ 
+-    In the default configuration \l isEnabled() will return true for all
+-    \l QtMsgType types except QtDebugMsg: QtDebugMsg is only active by default
++    In the default configuration \l isWarningEnabled() and \l isCriticalEnabled()
++    will return \c true. By default, \l isDebugEnabled() will return \c true only
+     for the \c "default" category.
+ 
+     \section1 Changing configuration
+@@ -98,13 +97,28 @@ Q_GLOBAL_STATIC_WITH_ARGS(QLoggingCatego
+ */
+ 
+ /*!
++  \internal
++*/
++typedef QVector<QTracer *> Tracers;
++
++/*!
++  \internal
++*/
++class QLoggingCategoryPrivate
++{
++public:
++    Tracers tracers;
++};
++
++/*!
+     Constructs a QLoggingCategory object with the provided \a category name.
+     The object becomes the local identifier for the category.
+ 
+     If \a category is \c{0}, the category name is changed to \c{"default"}.
+ */
+ QLoggingCategory::QLoggingCategory(const char *category)
+-    : name(0),
++    : d(new QLoggingCategoryPrivate),
++      name(0),
+       enabledDebug(false),
+       enabledWarning(true),
+       enabledCritical(true),
+@@ -133,6 +147,7 @@ QLoggingCategory::~QLoggingCategory()
+ {
+     if (QLoggingRegistry *reg = QLoggingRegistry::instance())
+         reg->unregisterCategory(this);
++    delete d;
+ }
+ 
+ /*!
+@@ -142,19 +157,65 @@ QLoggingCategory::~QLoggingCategory()
+ */
+ 
+ /*!
++    \fn bool QLoggingCategory::isDebugEnabled() const
++
++    Returns \c true if debug messages should be shown for this category.
++    Returns \c false otherwise.
++
++    \note The \l qCDebug() macro already does this check before executing any
++    code. However, calling this method may be useful to avoid
++    expensive generation of data that is only used for debug output.
++*/
++
++/*!
++    \fn bool QLoggingCategory::isWarningEnabled() const
++
++    Returns \c true if warning messages should be shown for this category.
++    Returns \c false otherwise.
++
++    \note The \l qCWarning() macro already does this check before executing any
++    code. However, calling this method may be useful to avoid
++    expensive generation of data that is only used for debug output.
++*/
++
++/*!
++    \fn bool QLoggingCategory::isCriticalEnabled() const
++
++    Returns \c true if critical messages should be shown for this category.
++    Returns \c false otherwise.
++
++    \note The \l qCCritical() macro already does this check before executing any
++    code. However, calling this method may be useful to avoid
++    expensive generation of data that is only used for debug output.
++*/
++
++/*!
++    \fn bool QLoggingCategory::isTraceEnabled() const
++
++    Returns \c true if the tracers associated with this category should
++    receive messages. Returns \c false otherwise.
++
++    \note The \l qCTrace() and \l qCTraceGuard() macros already do this check
++    before executing any
++    code. However, calling this method may be useful to avoid
++    expensive generation of data that is only used for debug output.
++*/
++
++/*!
+     \fn bool QLoggingCategory::isEnabled() const
+ 
+-    Returns true if a message of the template \c QtMsgType argument should be
+-    shown. Returns false otherwise.
++    Returns \c true if a message of the \c QtMsgType argument should be
++    shown for this category. Returns \c false otherwise.
+ 
+-    \note The qCDebug, qCWarning, qCCritical macros already do this check before
+-    executing any code. However, calling this method may be useful to avoid
++    \note The qCDebug(), qCWarning(), qCCritical(), qCTrace() and
++    qCTraceGuard() macros already do this check before executing any code.
++    However, calling this method may be useful to avoid
+     expensive generation of data that is only used for debug output.
+ */
+ 
+ /*!
+-    Returns true if a message of type \a msgtype for the category should be
+-    shown. Returns false otherwise.
++    Returns \c true if a message of type \a msgtype for the category should be
++    shown. Returns \c false otherwise.
+ 
+     \note The templated, inline version of this method, \l isEnabled(), is
+     optimized for the common case that no configuration is set, and should
+@@ -179,7 +240,7 @@ bool QLoggingCategory::isEnabled(QtMsgTy
+     Changes only affect the current QLoggingCategory object, and won't
+     change e.g. the settings of another objects for the same category name.
+ 
+-    \note QtFatalMsg cannot be changed. It will always return true.
++    \note QtFatalMsg cannot be changed. It will always return \c true.
+ 
+     Example:
+ 
+@@ -198,7 +259,7 @@ void QLoggingCategory::setEnabled(QtMsgT
+ }
+ 
+ /*!
+-    \fn QLoggingCategory &QLoggingCategory::operator()()
++    \fn QLoggingCategory QLoggingCategory::operator()()
+ 
+     Returns the object itself. This allows both a QLoggingCategory variable, and
+     a factory method returning a QLoggingCategory, to be used in qCDebug(),
+@@ -209,9 +270,9 @@ void QLoggingCategory::setEnabled(QtMsgT
+     Returns the category "default" that is used e.g. by qDebug(), qWarning(),
+     qCritical(), qFatal().
+  */
+-QLoggingCategory &QLoggingCategory::defaultCategory()
++QLoggingCategory *QLoggingCategory::defaultCategory()
+ {
+-    return *qtDefaultCategory();
++    return qtDefaultCategory();
+ }
+ 
+ /*!
+@@ -275,7 +336,7 @@ void QLoggingCategory::setFilterRules(co
+     \a category.
+ 
+     The macro expands to code that first checks whether
+-    \l QLoggingCategory::isEnabled() evaluates for debug output to \c{true}.
++    \l QLoggingCategory::isDebugEnabled() evaluates to \c{true}.
+     If so, the stream arguments are processed and sent to the message handler.
+ 
+     Example:
+@@ -297,7 +358,7 @@ void QLoggingCategory::setFilterRules(co
+     \a category.
+ 
+     The macro expands to code that first checks whether
+-    \l QLoggingCategory::isEnabled() evaluates for warning output to \c{true}.
++    \l QLoggingCategory::isWarningEnabled() evaluates to \c{true}.
+     If so, the stream arguments are processed and sent to the message handler.
+ 
+     Example:
+@@ -319,7 +380,7 @@ void QLoggingCategory::setFilterRules(co
+     \a category.
+ 
+     The macro expands to code that first checks whether
+-    \l QLoggingCategory::isEnabled() evaluates for critical output to \c{true}.
++    \l QLoggingCategory::isCriticalEnabled() evaluates to \c{true}.
+     If so, the stream arguments are processed and sent to the message handler.
+ 
+     Example:
+@@ -341,7 +402,7 @@ void QLoggingCategory::setFilterRules(co
+     \a category.
+ 
+     The macro expands to code that first checks whether
+-    \l QLoggingCategory::isEnabled() evaluates for trace output to \c{true}.
++    \l QLoggingCategory::istraceEnabled() evaluates to \c{true}.
+     If so, the stream arguments are processed and sent to the tracers
+     registered with the category.
+ 
+@@ -362,7 +423,7 @@ void QLoggingCategory::setFilterRules(co
+ 
+     The macro expands to code that creates a guard object with automatic
+     storage. The guard constructor checks whether
+-    \l QLoggingCategory::isEnabled() evaluates for trace output to \c{true}.
++    \l QLoggingCategory::isTraceEnabled() evaluates to \c{true}.
+     If so, the stream arguments are processed and the \c{start()}
+     functions of the tracers registered with the \a category are called.
+ 
+@@ -459,7 +520,7 @@ void QLoggingCategory::setFilterRules(co
+ 
+ void QTracer::addToCategory(QLoggingCategory &category)
+ {
+-    category.tracers.append(this);
++    category.d->tracers.append(this);
+ }
+ 
+ /*!
+@@ -571,7 +632,7 @@ void QTracer::addToCategory(QLoggingCate
+ 
+ void QTraceGuard::start()
+ {
+-    QLoggingCategory::Tracers &tracers = target->tracers;
++    const Tracers &tracers = target->d->tracers;
+     for (int i = tracers.size(); --i >= 0; )
+         tracers.at(i)->start();
+ }
+@@ -584,7 +645,7 @@ void QTraceGuard::start()
+ 
+ void QTraceGuard::end()
+ {
+-    QLoggingCategory::Tracers &tracers = target->tracers;
++    const Tracers &tracers = target->d->tracers;
+     for (int i = tracers.size(); --i >= 0; )
+         tracers.at(i)->end();
+ }
+@@ -599,7 +660,7 @@ void QTraceGuard::end()
+ 
+ QTraceGuard &QTraceGuard::operator<<(int msg)
+ {
+-    QLoggingCategory::Tracers &tracers = target->tracers;
++    const Tracers &tracers = target->d->tracers;
+     for (int i = tracers.size(); --i >= 0; )
+         tracers.at(i)->record(msg);
+     return *this;
+@@ -614,7 +675,7 @@ QTraceGuard &QTraceGuard::operator<<(int
+ 
+ QTraceGuard &QTraceGuard::operator<<(const char *msg)
+ {
+-    QLoggingCategory::Tracers &tracers = target->tracers;
++    const Tracers &tracers = target->d->tracers;
+     for (int i = tracers.size(); --i >= 0; )
+         tracers.at(i)->record(msg);
+     return *this;
+@@ -630,7 +691,7 @@ QTraceGuard &QTraceGuard::operator<<(con
+ 
+ QTraceGuard &QTraceGuard::operator<<(const QVariant &msg)
+ {
+-    QLoggingCategory::Tracers &tracers = target->tracers;
++    const Tracers &tracers = target->d->tracers;
+     for (int i = tracers.size(); --i >= 0; )
+         tracers.at(i)->record(msg);
+     return *this;
+Index: qtbase/src/corelib/io/qloggingcategory.h
+===================================================================
+--- qtbase.orig/src/corelib/io/qloggingcategory.h
++++ qtbase/src/corelib/io/qloggingcategory.h
+@@ -50,6 +50,7 @@ QT_BEGIN_NAMESPACE
+ 
+ class QTracer;
+ class QTraceGuard;
++class QLoggingCategoryPrivate;
+ 
+ class Q_CORE_EXPORT QLoggingCategory
+ {
+@@ -58,21 +59,20 @@ public:
+     explicit QLoggingCategory(const char *category);
+     ~QLoggingCategory();
+ 
+-    template <QtMsgType T>
+-    bool isEnabled() const
+-    {
+-        return isEnabled(T);
+-    }
+-
+     bool isEnabled(QtMsgType type) const;
+     void setEnabled(QtMsgType type, bool enable);
+ 
++    bool isDebugEnabled() const { return enabledDebug; }
++    bool isWarningEnabled() const { return enabledWarning; }
++    bool isCriticalEnabled() const { return enabledCritical; }
++    bool isTraceEnabled() const { return enabledTrace; }
++
+     const char *categoryName() const { return name; }
+ 
+     // allows usage of both factory method and variable in qCX macros
+     QLoggingCategory &operator()() { return *this; }
+ 
+-    static QLoggingCategory &defaultCategory();
++    static QLoggingCategory *defaultCategory();
+ 
+     typedef void (*CategoryFilter)(QLoggingCategory*);
+     static CategoryFilter installFilter(CategoryFilter);
+@@ -80,44 +80,20 @@ public:
+     static void setFilterRules(const QString &rules);
+ 
+ private:
++    friend class QLoggingCategoryPrivate;
+     friend class QLoggingRegistry;
+     friend class QTraceGuard;
+     friend class QTracer;
+ 
++    QLoggingCategoryPrivate *d;
+     const char *name;
+ 
+     bool enabledDebug;
+     bool enabledWarning;
+     bool enabledCritical;
+     bool enabledTrace;
+-    typedef QVector<QTracer *> Tracers;
+-    Tracers tracers;
+ };
+ 
+-template <>
+-inline bool QLoggingCategory::isEnabled<QtDebugMsg>() const
+-{
+-    return enabledDebug;
+-}
+-
+-template <>
+-inline bool QLoggingCategory::isEnabled<QtWarningMsg>() const
+-{
+-    return enabledWarning;
+-}
+-
+-template <>
+-inline bool QLoggingCategory::isEnabled<QtCriticalMsg>() const
+-{
+-    return enabledCritical;
+-}
+-
+-template <>
+-inline bool QLoggingCategory::isEnabled<QtTraceMsg>() const
+-{
+-    return enabledTrace;
+-}
+-
+ class Q_CORE_EXPORT QTracer
+ {
+     Q_DISABLE_COPY(QTracer)
+@@ -140,7 +116,7 @@ class Q_CORE_EXPORT QTraceGuard
+ public:
+     QTraceGuard(QLoggingCategory &category)
+     {
+-        target = category.isEnabled<QtTraceMsg>() ? &category : 0;
++        target = category.isTraceEnabled() ? &category : 0;
+         if (target)
+             start();
+     }
+@@ -174,16 +150,16 @@ private:
+     }
+ 
+ #define qCDebug(category) \
+-    for (bool enabled = category().isEnabled<QtDebugMsg>(); enabled; enabled = false) \
++    for (bool enabled = category().isDebugEnabled(); enabled; enabled = false) \
+         QMessageLogger(__FILE__, __LINE__, Q_FUNC_INFO, category().categoryName()).debug()
+ #define qCWarning(category) \
+-    for (bool enabled = category().isEnabled<QtWarningMsg>(); enabled; enabled = false) \
++    for (bool enabled = category().isWarningEnabled(); enabled; enabled = false) \
+         QMessageLogger(__FILE__, __LINE__, Q_FUNC_INFO, category().categoryName()).warning()
+ #define qCCritical(category) \
+-    for (bool enabled = category().isEnabled<QtCriticalMsg>(); enabled; enabled = false) \
++    for (bool enabled = category().isCriticalEnabled(); enabled; enabled = false) \
+         QMessageLogger(__FILE__, __LINE__, Q_FUNC_INFO, category().categoryName()).critical()
+ #define qCTrace(category) \
+-    for (bool enabled = category.isEnabled<QtTraceMsg>(); enabled; enabled = false) \
++    for (bool enabled = category.isTraceEnabled(); enabled; enabled = false) \
+         QTraceGuard(category)
+ 
+ 
+Index: qtbase/tests/auto/corelib/io/qloggingcategory/tst_qloggingcategory.cpp
+===================================================================
+--- qtbase.orig/tests/auto/corelib/io/qloggingcategory/tst_qloggingcategory.cpp
++++ qtbase/tests/auto/corelib/io/qloggingcategory/tst_qloggingcategory.cpp
+@@ -69,6 +69,7 @@ QByteArray qMyMessageFormatString(QtMsgT
+         case QtWarningMsg: message.append(".warning"); break;
+         case QtCriticalMsg:message.append(".critical"); break;
+         case QtFatalMsg:   message.append(".fatal"); break;
++        case QtTraceMsg:   message.append(".trace"); break;
+         }
+         message.append(": ");
+         message.append(qPrintable(str));
+@@ -225,7 +226,7 @@ private slots:
+     void QLoggingCategory_categoryName()
+     {
+         logMessage.clear();
+-        QCOMPARE(QString::fromLatin1(QLoggingCategory::defaultCategory().categoryName()),
++        QCOMPARE(QString::fromLatin1(QLoggingCategory::defaultCategory()->categoryName()),
+                  QStringLiteral("default"));
+ 
+         QLoggingCategory defaultCategory("default");
+@@ -236,7 +237,7 @@ private slots:
+         QCOMPARE(QByteArray(nullCategory.categoryName()), QByteArray("default"));
+ 
+         // we rely on the same pointer for any "default" category
+-        QCOMPARE(QLoggingCategory::defaultCategory().categoryName(),
++        QCOMPARE(QLoggingCategory::defaultCategory()->categoryName(),
+                  defaultCategory.categoryName());
+         QCOMPARE(defaultCategory.categoryName(),
+                  nullCategory.categoryName());
+@@ -255,27 +256,27 @@ private slots:
+     {
+         logMessage.clear();
+ 
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>(), true);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled(QtDebugMsg), true);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled<QtWarningMsg>(), true);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled(QtWarningMsg), true);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled<QtCriticalMsg>(), true);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled(QtCriticalMsg), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isDebugEnabled(), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isEnabled(QtDebugMsg), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isWarningEnabled(), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isEnabled(QtWarningMsg), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isCriticalEnabled(), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isEnabled(QtCriticalMsg), true);
+ 
+         QLoggingCategory defaultCategory("default");
+-        QCOMPARE(defaultCategory.isEnabled<QtDebugMsg>(), true);
++        QCOMPARE(defaultCategory.isDebugEnabled(), true);
+         QCOMPARE(defaultCategory.isEnabled(QtDebugMsg), true);
+-        QCOMPARE(defaultCategory.isEnabled<QtWarningMsg>(), true);
++        QCOMPARE(defaultCategory.isWarningEnabled(), true);
+         QCOMPARE(defaultCategory.isEnabled(QtWarningMsg), true);
+-        QCOMPARE(defaultCategory.isEnabled<QtCriticalMsg>(), true);
++        QCOMPARE(defaultCategory.isCriticalEnabled(), true);
+         QCOMPARE(defaultCategory.isEnabled(QtCriticalMsg), true);
+ 
+         QLoggingCategory customCategory("custom");
+-        QCOMPARE(customCategory.isEnabled<QtDebugMsg>(), false);
++        QCOMPARE(customCategory.isDebugEnabled(), false);
+         QCOMPARE(customCategory.isEnabled(QtDebugMsg), false);
+-        QCOMPARE(customCategory.isEnabled<QtWarningMsg>(), true);
++        QCOMPARE(customCategory.isWarningEnabled(), true);
+         QCOMPARE(customCategory.isEnabled(QtWarningMsg), true);
+-        QCOMPARE(customCategory.isEnabled<QtCriticalMsg>(), true);
++        QCOMPARE(customCategory.isCriticalEnabled(), true);
+         QCOMPARE(customCategory.isEnabled(QtCriticalMsg), true);
+ 
+         // make sure nothing has printed warnings
+@@ -286,11 +287,11 @@ private slots:
+     {
+         logMessage.clear();
+ 
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>(), true);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isDebugEnabled(), true);
+ 
+-        QLoggingCategory::defaultCategory().setEnabled(QtDebugMsg, false);
+-        QCOMPARE(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>(), false);
+-        QLoggingCategory::defaultCategory().setEnabled(QtDebugMsg, true);
++        QLoggingCategory::defaultCategory()->setEnabled(QtDebugMsg, false);
++        QCOMPARE(QLoggingCategory::defaultCategory()->isDebugEnabled(), false);
++        QLoggingCategory::defaultCategory()->setEnabled(QtDebugMsg, true);
+ 
+         // make sure nothing has printed warnings
+         QVERIFY(logMessage.isEmpty());
+@@ -299,17 +300,17 @@ private slots:
+ 
+     void QLoggingCategory_installFilter()
+     {
+-        QVERIFY(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>());
++        QVERIFY(QLoggingCategory::defaultCategory()->isDebugEnabled());
+ 
+         QLoggingCategory::CategoryFilter defaultFilter =
+                 QLoggingCategory::installFilter(customCategoryFilter);
+         QVERIFY(defaultFilter);
+         customCategoryFilterArgs.clear();
+-        QVERIFY(!QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>());
++        QVERIFY(!QLoggingCategory::defaultCategory()->isDebugEnabled());
+ 
+         QLoggingCategory cat("custom");
+         QCOMPARE(customCategoryFilterArgs, QStringList() << "custom");
+-        QVERIFY(cat.isEnabled<QtDebugMsg>());
++        QVERIFY(cat.isDebugEnabled());
+         customCategoryFilterArgs.clear();
+ 
+         // install default filter
+@@ -318,8 +319,8 @@ private slots:
+         QCOMPARE((void*)currentFilter, (void*)customCategoryFilter);
+         QCOMPARE(customCategoryFilterArgs.size(), 0);
+ 
+-        QVERIFY(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>());
+-        QVERIFY(!cat.isEnabled<QtDebugMsg>());
++        QVERIFY(QLoggingCategory::defaultCategory()->isDebugEnabled());
++        QVERIFY(!cat.isDebugEnabled());
+ 
+         // install default filter
+         currentFilter =
+@@ -327,8 +328,8 @@ private slots:
+         QCOMPARE((void*)defaultFilter, (void*)currentFilter);
+         QCOMPARE(customCategoryFilterArgs.size(), 0);
+ 
+-        QVERIFY(QLoggingCategory::defaultCategory().isEnabled<QtDebugMsg>());
+-        QVERIFY(!cat.isEnabled<QtDebugMsg>());
++        QVERIFY(QLoggingCategory::defaultCategory()->isDebugEnabled());
++        QVERIFY(!cat.isDebugEnabled());
+     }
+ 
+     void qDebugMacros()
+@@ -732,6 +733,7 @@ private slots:
+             qCCritical(mycategoryobject) << "My Category Object";
+             QCOMPARE(cleanLogLine(logMessage), cleanLogLine(buf));
+         }
++        Q_UNUSED(pcategorybject);
+     }
+ 
+     void checkEmptyCategoryName()

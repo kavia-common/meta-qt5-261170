@@ -12,3 +12,4 @@ DEPENDS += "qtbase qtjsbackend-native"
 SRC_URI += " \
     file://0002-v8.pro-respect-external-host-bindir-when-set.patch \
 "
+CXXFLAGS += "-fpermissive"

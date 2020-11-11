@@ -1,0 +1,358 @@
+From 9eced9955b12475cc9fbd946067786052efc36ec Mon Sep 17 00:00:00 2001
+From: Eugene Mutavchi <Ievgen_Mutavchi@comcast.com>
+Date: Tue, 17 Nov 2020 20:37:06 +0000
+Subject: [PATCH] Backport: Introduce QAtomicInteger<T> and derive QAtomicInt
+ from it
+
+QAtomicInteger<T> is to QBasicAtomicInteger<T> what QAtomicInt was to
+QBasicAtomicInt: just a little more syntactic sugar. The Basic classes
+do not always have a constructor, since they depend on compiler
+support. The constructor is always present in the non-Basic class, at
+the expense of making it non-POD for C++98 code.
+
+This commit also repurposes most of QAtomicInt's documentation for
+QAtomicInteger. It adds only the Q_ATOMIC_INTnn_IS_SUPPORTED macro
+that explains whether the given type is supported on this platform.
+
+Change-Id: I58886d6fa49fea4de24015c40dae29c9fa534e00
+Reviewed-by: Lars Knoll <lars.knoll@digia.com>
+Reviewed-by: Kurt Pattyn <pattyn.kurt@gmail.com>
+---
+ source/qtbase/src/corelib/thread/qatomic.cpp | 125 ++++++++++++-------
+ source/qtbase/src/corelib/thread/qatomic.h   |  36 ++++--
+ 2 files changed, 107 insertions(+), 54 deletions(-)
+
+diff --git a/source/qtbase/src/corelib/thread/qatomic.cpp b/source/qtbase/src/corelib/thread/qatomic.cpp
+index 11623f80d..1f067be28 100644
+--- a/source/qtbase/src/corelib/thread/qatomic.cpp
++++ b/source/qtbase/src/corelib/thread/qatomic.cpp
+@@ -42,17 +42,42 @@
+ /*!
+     \class QAtomicInt
+     \inmodule QtCore
+-    \brief The QAtomicInt class provides platform-independent atomic operations on integers.
++    \brief The QAtomicInt class provides platform-independent atomic operations on int.
+     \since 4.4
+ 
++    This class is a equivalent to \c{QAtomicInteger<int>}. All other
++    functionality is equivalent. Please see that class for more information.
++
++    \sa QAtomicInteger, QAtomicPointer
++*/
++
++/*!
++    \class QAtomicInteger
++    \inmodule QtCore
++    \brief The QAtomicInteger class provides platform-independent atomic operations on integers.
+     \ingroup thread
+ 
+     For atomic operations on pointers, see the QAtomicPointer class.
+ 
+     An \e atomic operation is a complex operation that completes without interruption.
+-    The QAtomicInt class provides atomic reference counting, test-and-set, fetch-and-store,
++    The QAtomicInteger class provides atomic reference counting, test-and-set, fetch-and-store,
+     and fetch-and-add for integers.
+ 
++    The template parameter \c T must be a C++ integer type:
++    \list
++       \li 8-bit: char, signed char, unsigned char, qint8, quint8
++       \li 16-bit: short, unsigned short, qint16, quint16, char16_t (C++11)
++       \li 32-bit: int, unsigned int, qint32, quint32, char32_t (C++11)
++       \li 64-bit: long long, unsigned long long, qint64, quint64
++       \li platform-specific size: long, unsigned long
++    \endlist
++
++    Of the list above, only the 32-bit-sized instantiations are guaranteed to
++    work on all platforms. Support for other sizes depends on the compiler and
++    processor architecture the code is being compiled for. To test whether the
++    other types are supported, check the macro \c Q_ATOMIC_INT\e{nn}_IS_SUPPORTED,
++    where \c{\e{nn}} is the number of bits desired.
++
+     \section1 The Atomic API
+ 
+     \section2 Reference counting
+@@ -67,7 +92,7 @@
+ 
+     \section2 Memory ordering
+ 
+-    QAtomicInt provides several implementations of the atomic
++    QAtomicInteger provides several implementations of the atomic
+     test-and-set, fetch-and-store, and fetch-and-add functions. Each
+     implementation defines a memory ordering semantic that describes
+     how memory accesses surrounding the atomic instruction are
+@@ -93,8 +118,8 @@
+ 
+     \section2 Test-and-set
+ 
+-    If the current value of the QAtomicInt is an expected value, the
+-    test-and-set functions assign a new value to the QAtomicInt and
++    If the current value of the QAtomicInteger is an expected value, the
++    test-and-set functions assign a new value to the QAtomicInteger and
+     return true. If values are \a not the same, these functions do
+     nothing and return false. This operation equates to the following
+     code:
+@@ -109,7 +134,7 @@
+     \section2 Fetch-and-store
+ 
+     The atomic fetch-and-store functions read the current value of the
+-    QAtomicInt and then assign a new value, returning the original
++    QAtomicInteger and then assign a new value, returning the original
+     value. This operation equates to the following code:
+ 
+     \snippet code/src_corelib_thread_qatomic.cpp 2
+@@ -122,7 +147,7 @@
+     \section2 Fetch-and-add
+ 
+     The atomic fetch-and-add functions read the current value of the
+-    QAtomicInt and then add the given value to the current value,
++    QAtomicInteger and then add the given value to the current value,
+     returning the original value. This operation equates to the
+     following code:
+ 
+@@ -136,34 +161,35 @@
+     \section1 Feature Tests for the Atomic API
+ 
+     Providing a platform-independent atomic API that works on all
+-    processors is challenging. The API provided by QAtomicInt is
++    processors is challenging. The API provided by QAtomicInteger is
+     guaranteed to work atomically on all processors. However, since
+     not all processors implement support for every operation provided
+-    by QAtomicInt, it is necessary to expose information about the
++    by QAtomicInteger, it is necessary to expose information about the
+     processor.
+ 
+     You can check at compile time which features are supported on your
+     hardware using various macros. These will tell you if your
+     hardware always, sometimes, or does not support a particular
+     operation. The macros have the form
+-    Q_ATOMIC_INT_\e{OPERATION}_IS_\e{HOW}_NATIVE. \e{OPERATION}
++    Q_ATOMIC_INT\e{nn}_\e{OPERATION}_IS_\e{HOW}_NATIVE. \e{nn} is the
++    size of the integer (in bits), \e{OPERATION}
+     is one of REFERENCE_COUNTING, TEST_AND_SET,
+     FETCH_AND_STORE, or FETCH_AND_ADD, and \e{HOW} is one of
+     ALWAYS, SOMETIMES, or NOT. There will always be exactly one
+     defined macro per operation. For example, if
+-    Q_ATOMIC_INT_REFERENCE_COUNTING_IS_ALWAYS_NATIVE is defined,
++    Q_ATOMIC_INT32_REFERENCE_COUNTING_IS_ALWAYS_NATIVE is defined,
+     neither Q_ATOMIC_INT_REFERENCE_COUNTING_IS_SOMETIMES_NATIVE nor
+-    Q_ATOMIC_INT_REFERENCE_COUNTING_IS_NOT_NATIVE will be defined.
++    Q_ATOMIC_INT32_REFERENCE_COUNTING_IS_NOT_NATIVE will be defined.
+ 
+     An operation that completes in constant time is said to be
+     wait-free. Such operations are not implemented using locks or
+     loops of any kind. For atomic operations that are always
+     supported, and that are wait-free, Qt defines the
+-    Q_ATOMIC_INT_\e{OPERATION}_IS_WAIT_FREE in addition to the
+-    Q_ATOMIC_INT_\e{OPERATION}_IS_ALWAYS_NATIVE.
++    Q_ATOMIC_INT\e{nn}_\e{OPERATION}_IS_WAIT_FREE in addition to the
++    Q_ATOMIC_INT\e{nn}_\e{OPERATION}_IS_ALWAYS_NATIVE.
+ 
+     In cases where an atomic operation is only supported in newer
+-    generations of the processor, QAtomicInt also provides a way to
++    generations of the processor, QAtomicInteger also provides a way to
+     check at runtime what your hardware supports with the
+     isReferenceCountingNative(), isTestAndSetNative(),
+     isFetchAndStoreNative(), and isFetchAndAddNative()
+@@ -171,32 +197,37 @@
+     isReferenceCountingWaitFree(), isTestAndSetWaitFree(),
+     isFetchAndStoreWaitFree(), and isFetchAndAddWaitFree() functions.
+ 
+-    Below is a complete list of all feature macros for QAtomicInt:
++    Below is a complete list of all feature macros for QAtomicInteger:
+ 
+     \list
+ 
+-    \li Q_ATOMIC_INT_REFERENCE_COUNTING_IS_ALWAYS_NATIVE
+-    \li Q_ATOMIC_INT_REFERENCE_COUNTING_IS_SOMETIMES_NATIVE
+-    \li Q_ATOMIC_INT_REFERENCE_COUNTING_IS_NOT_NATIVE
+-    \li Q_ATOMIC_INT_REFERENCE_COUNTING_IS_WAIT_FREE
++    \li Q_ATOMIC_INT\e{nn}_REFERENCE_COUNTING_IS_ALWAYS_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_REFERENCE_COUNTING_IS_SOMETIMES_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_REFERENCE_COUNTING_IS_NOT_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_REFERENCE_COUNTING_IS_WAIT_FREE
+ 
+-    \li Q_ATOMIC_INT_TEST_AND_SET_IS_ALWAYS_NATIVE
+-    \li Q_ATOMIC_INT_TEST_AND_SET_IS_SOMETIMES_NATIVE
+-    \li Q_ATOMIC_INT_TEST_AND_SET_IS_NOT_NATIVE
+-    \li Q_ATOMIC_INT_TEST_AND_SET_IS_WAIT_FREE
++    \li Q_ATOMIC_INT\e{nn}_TEST_AND_SET_IS_ALWAYS_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_TEST_AND_SET_IS_SOMETIMES_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_TEST_AND_SET_IS_NOT_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_TEST_AND_SET_IS_WAIT_FREE
+ 
+-    \li Q_ATOMIC_INT_FETCH_AND_STORE_IS_ALWAYS_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_STORE_IS_NOT_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_STORE_IS_WAIT_FREE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_STORE_IS_ALWAYS_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_STORE_IS_SOMETIMES_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_STORE_IS_NOT_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_STORE_IS_WAIT_FREE
+ 
+-    \li Q_ATOMIC_INT_FETCH_AND_ADD_IS_ALWAYS_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_ADD_IS_SOMETIMES_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_ADD_IS_NOT_NATIVE
+-    \li Q_ATOMIC_INT_FETCH_AND_ADD_IS_WAIT_FREE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_ADD_IS_ALWAYS_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_ADD_IS_SOMETIMES_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_ADD_IS_NOT_NATIVE
++    \li Q_ATOMIC_INT\e{nn}_FETCH_AND_ADD_IS_WAIT_FREE
+ 
+     \endlist
+ 
++    For compatibility with previous versions of Qt, macros with an empty \e{nn}
++    are equivalent to the 32-bit macros. For example,
++    Q_ATOMIC_INT_REFERENCE_COUNTING_IS_WAIT_FREE is the same as
++    Q_ATOMIC_INT32_REFERENCE_COUNTING_IS_WAIT_FREE.
++
+     \sa QAtomicPointer
+ */
+ 
+@@ -205,21 +236,27 @@
+     Constructs a QAtomicInt with the given \a value.
+ */
+ 
+-/*! \fn QAtomicInt::QAtomicInt(const QAtomicInt &other)
++/*! \fn QAtomicInteger::QAtomicInteger(T value)
++
++    Constructs a QAtomicInteger with the given \a value.
++*/
++
++/*! \fn QAtomicInteger::QAtomicInteger(const QAtomicInteger &other)
+ 
+     Constructs a copy of \a other.
+ */
+ 
+-/*! \fn QAtomicInt &QAtomicInt::operator=(const QAtomicInt &other)
++/*! \fn QAtomicInteger &QAtomicInteger::operator=(const QAtomicInteger &other)
+ 
+-    Assigns \a other to this QAtomicInt and returns a reference to
+-    this QAtomicInt.
++    Assigns \a other to this QAtomicInteger and returns a reference to
++    this QAtomicInteger.
+ */
+ 
++
+ /*!
+-    \fn int QAtomicInt::load() const
++    \fn int QAtomicInteger::load() const
+ 
+-    Atomically loads the value of this QAtomicInt using relaxed memory
++    Atomically loads the value of this QAtomicInteger using relaxed memory
+     ordering. The value is not modified in any way, but note that there's no
+     guarantee that it remains so.
+ 
+@@ -227,9 +264,9 @@
+ */
+ 
+ /*!
+-    \fn int QAtomicInt::loadAcquire() const
++    \fn int QAtomicInteger::loadAcquire() const
+ 
+-    Atomically loads the value of this QAtomicInt using the "Acquire" memory
++    Atomically loads the value of this QAtomicInteger using the "Acquire" memory
+     ordering. The value is not modified in any way, but note that there's no
+     guarantee that it remains so.
+ 
+@@ -237,7 +274,7 @@
+ */
+ 
+ /*!
+-    \fn void QAtomicInt::store(int newValue)
++    \fn void QAtomicInteger::store(int newValue)
+ 
+     Atomically stores the \a newValue value into this atomic type, using
+     relaxed memory ordering.
+@@ -246,7 +283,7 @@
+ */
+ 
+ /*!
+-    \fn void QAtomicInt::storeRelease(int newValue)
++    \fn void QAtomicInteger::storeRelease(int newValue)
+ 
+     Atomically stores the \a newValue value into this atomic type, using
+     the "Release" memory ordering.
+@@ -637,7 +674,7 @@
+ 
+     \ingroup thread
+ 
+-    For atomic operations on integers, see the QAtomicInt class.
++    For atomic operations on integers, see the QAtomicInteger class.
+ 
+     An \e atomic operation is a complex operation that completes without interruption.
+     The QAtomicPointer class provides atomic test-and-set, fetch-and-store, and fetch-and-add for pointers.
+@@ -769,7 +806,7 @@
+ 
+     \endlist
+ 
+-    \sa QAtomicInt
++    \sa QAtomicInteger
+ */
+ 
+ /*! \fn QAtomicPointer::QAtomicPointer(T *value)
+diff --git a/source/qtbase/src/corelib/thread/qatomic.h b/source/qtbase/src/corelib/thread/qatomic.h
+index 1ccaecc13..f64d7a0f4 100644
+--- a/source/qtbase/src/corelib/thread/qatomic.h
++++ b/source/qtbase/src/corelib/thread/qatomic.h
+@@ -55,25 +55,29 @@ QT_BEGIN_NAMESPACE
+ #endif
+ 
+ // High-level atomic integer operations
+-class QAtomicInt : public QBasicAtomicInt
++template <typename T>
++class QAtomicInteger : public QBasicAtomicInteger<T>
+ {
+ public:
+     // Non-atomic API
+-#ifdef Q_BASIC_ATOMIC_HAS_CONSTRUCTORS
+-    constexpr QAtomicInt(int value = 0) Q_DECL_NOTHROW : QBasicAtomicInt(value) {}
++#ifdef QT_BASIC_ATOMIC_HAS_CONSTRUCTORS
++    constexpr QAtomicInteger(T value = 0) Q_DECL_NOTHROW : QBasicAtomicInteger<T>(value) {}
+ #else
+-    inline QAtomicInt(int value = 0) Q_DECL_NOTHROW
++    inline QAtomicInteger(T value = 0) Q_DECL_NOTHROW    
+     {
+-        _q_value = value;
++        this->_q_value = value;
+     }
+ #endif
+ 
+-    inline QAtomicInt(const QAtomicInt &other) Q_DECL_NOTHROW
+-    {
+-        store(other.load());
+-    }
++    inline QAtomicInteger(const QAtomicInteger &other) Q_DECL_NOTHROW
++#ifdef QT_BASIC_ATOMIC_HAS_CONSTRUCTORS
++        : QBasicAtomicInteger<T>()
++#endif
++     {
++        this->store(other.load());
++     }
+ 
+-    inline QAtomicInt &operator=(const QAtomicInt &other) Q_DECL_NOTHROW
++    inline QAtomicInteger &operator=(const QAtomicInteger &other) Q_DECL_NOTHROW
+     {
+         this->store(other.load());
+         return *this;
+@@ -117,6 +121,18 @@ public:
+ #endif
+ };
+ 
++class QAtomicInt : public QAtomicInteger<int>
++{
++public:
++    // Non-atomic API
++    // We could use QT_COMPILER_INHERITING_CONSTRUCTORS, but we need only one;
++    // the implicit definition for all the others is fine.
++#ifdef QT_BASIC_ATOMIC_HAS_CONSTRUCTORS
++    constexpr
++#endif
++    QAtomicInt(int value = 0) Q_DECL_NOTHROW : QAtomicInteger<int>(value) {}
++};
++
+ // High-level atomic pointer operations
+ template <typename T>
+ class QAtomicPointer : public QBasicAtomicPointer<T>
+-- 
+2.24.0
+
