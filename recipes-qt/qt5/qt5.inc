@@ -38,7 +38,9 @@ do_configure_prepend() {
     mkdir -p ${S}/.git || true
 }
 
+
 PACKAGES =. "${PN}-qmlplugins-dbg ${PN}-tools-dbg ${PN}-plugins-dbg ${PN}-qmlplugins ${PN}-tools ${PN}-plugins ${PN}-mkspecs ${PN}-examples-dev ${PN}-examples-staticdev ${PN}-examples-dbg ${PN}-examples "
+PACKAGES_remove_dunfell = "${PN}-qmlplugins-dbg ${PN}-tools-dbg ${PN}-plugins-dbg ${PN}-examples-dbg"
 
 # extra -dbg packages
 FILES_${PN}-qmlplugins-dbg = " \
