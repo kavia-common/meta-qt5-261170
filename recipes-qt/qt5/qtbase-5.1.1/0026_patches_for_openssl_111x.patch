@@ -1,3 +1,34 @@
+From 639e6d744fa536a8984139d5b46ef9d918c49b15 Mon Sep 17 00:00:00 2001
+Date: Tue, 18 Jul 2023 05:22:12 +0000
+From: Renjith Warier <renjith_warier@comcast.com> 
+Subject: [PATCH] RDK-28680: Port qtbase changes for openssl1.1
+Source: COMCAST
+Upstream-Status: None
+
+Reason for change: To make qtbase 5.1 code compatible with openssl-1.1.1
+version. 
+This is a modified patch of existing 0026_patches_for_openssl_11.patch
+to fix build issues with openssl-1.1.1.
+
+The patch includes only OpenSSL related API changes. Many of the API's
+used in OpenSSL-1.0.2o is currently depricated in openssl-1.1.1.
+Hence changes are needed in qtbase code to make it build with OpenSSL
+1.1.1 and Openssl-1.0.2o versions. 
+
+Signed-off-by: Renjith Warier <renjith_warier@comcast.com>
+Patch Recreated by : Rakhil P E <rakhil_puthiyaveettiledachena@comcast.com>
+
+---
+ .../src/network/ssl/qsslcertificate.cpp       |  62 +++++-
+ source/qtbase/src/network/ssl/qsslcontext.cpp |  40 +++-
+ source/qtbase/src/network/ssl/qsslkey.cpp     |   5 +-
+ .../src/network/ssl/qsslsocket_openssl.cpp    |  83 +++++++-
+ .../src/network/ssl/qsslsocket_openssl_p.h    |   7 +-
+ .../ssl/qsslsocket_openssl_symbols.cpp        | 179 ++++++++++++++++--
+ .../ssl/qsslsocket_openssl_symbols_p.h        |  92 +++++++--
+ source/qtbase/src/network/ssl/ssl.pri         |   4 +-
+ 8 files changed, 417 insertions(+), 55 deletions(-)
+
 diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ssl/qsslcertificate.cpp
 --- qtbase.orig/src/network/ssl/qsslcertificate.cpp	2021-08-20 13:39:53.857102809 +0000
 +++ qtbase/src/network/ssl/qsslcertificate.cpp	2021-09-10 20:51:11.698959546 +0000
@@ -20,7 +51,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
      return d->versionString;
  }
  
-@@ -297,7 +301,11 @@ QByteArray QSslCertificate::serialNumber
+@@ -297,7 +301,11 @@ QByteArray QSslCertificate::serialNumber() const
  {
      QMutexLocker lock(QMutexPool::globalInstanceGet(d.data()));
      if (d->serialNumberString.isEmpty() && d->x509) {
@@ -32,7 +63,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
          QByteArray hexString;
          hexString.reserve(serialNumber->length * 3);
          for (int a = 0; a < serialNumber->length; ++a) {
-@@ -497,14 +505,22 @@ QMultiMap<QSsl::AlternativeNameEntryType
+@@ -497,14 +505,22 @@ QMultiMap<QSsl::AlternativeNameEntryType, QString> QSslCertificate::subjectAlter
                  continue;
              }
  
@@ -55,7 +86,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
      }
  
      return result;
-@@ -559,19 +575,29 @@ QSslKey QSslCertificate::publicKey() con
+@@ -559,19 +575,29 @@ QSslKey QSslCertificate::publicKey() const
      QSslKey key;
  
      key.d->type = QSsl::PublicKey;
@@ -88,7 +119,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
          // DH unsupported
      } else {
          // error?
-@@ -593,8 +619,13 @@ static QVariant x509UnknownExtensionToVa
+@@ -593,8 +619,13 @@ static QVariant x509UnknownExtensionToValue(X509_EXTENSION *ext)
      X509V3_EXT_METHOD *meth = const_cast<X509V3_EXT_METHOD *>(q_X509V3_EXT_get(ext));
      if (!meth) {
          ASN1_OCTET_STRING *value = q_X509_EXTENSION_get_data(ext);
@@ -102,7 +133,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
          return result;
      }
  
-@@ -689,7 +720,11 @@ static QVariant x509ExtensionToValue(X50
+@@ -689,7 +720,11 @@ static QVariant x509ExtensionToValue(X509_EXTENSION *ext)
                          continue;
                      }
  
@@ -114,7 +145,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
                      const QString uri = QString::fromUtf8(uriStr, len);
  
                      result[QString::fromUtf8(QSslCertificatePrivate::asn1ObjectName(ad->method))] = uri;
-@@ -698,7 +733,9 @@ static QVariant x509ExtensionToValue(X50
+@@ -698,7 +733,9 @@ static QVariant x509ExtensionToValue(X509_EXTENSION *ext)
                  }
              }
  
@@ -125,7 +156,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
              q_sk_pop_free((_STACK*)info, reinterpret_cast<void(*)(void*)>(q_sk_free));
  #else
              q_sk_pop_free((STACK*)info, reinterpret_cast<void(*)(void*)>(q_sk_free));
-@@ -1066,7 +1103,11 @@ static QMap<QByteArray, QString> _q_mapF
+@@ -1066,7 +1103,11 @@ static QMap<QByteArray, QString> _q_mapFromX509Name(X509_NAME *name)
          unsigned char *data = 0;
          int size = q_ASN1_STRING_to_UTF8(&data, q_X509_NAME_ENTRY_get_data(e));
          info.insertMulti(name, QString::fromUtf8((char*)data, size));
@@ -137,7 +168,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
      }
  
      return info;
-@@ -1078,8 +1119,13 @@ QSslCertificate QSslCertificatePrivate::
+@@ -1078,8 +1119,13 @@ QSslCertificate QSslCertificatePrivate::QSslCertificate_from_X509(X509 *x509)
      if (!x509 || !QSslSocket::supportsSsl())
          return certificate;
  
@@ -154,26 +185,26 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcertificate.cpp qtbase/src/network/ss
 diff -rupN qtbase.orig/src/network/ssl/qsslcontext.cpp qtbase/src/network/ssl/qsslcontext.cpp
 --- qtbase.orig/src/network/ssl/qsslcontext.cpp	2021-08-20 13:39:53.857102809 +0000
 +++ qtbase/src/network/ssl/qsslcontext.cpp	2021-10-25 19:32:57.032844796 +0000
-@@ -83,7 +83,18 @@ QSslContext* QSslContext::fromConfigurat
+@@ -83,7 +83,18 @@ QSslContext* QSslContext::fromConfiguration(QSslSocket::SslMode mode, const QSsl
      bool client = (mode == QSslSocket::SslClientMode);
  
      bool reinitialized = false;
-+    bool unsupportedProtocol = false;
++    bool unsupportedProtocolVersion = false;
  init_context:
 +#if OPENSSL_VERSION_NUMBER >= 0x10001000L
 +    if (sslContext->sslConfiguration.protocol() == QSsl::SslV2) {
-+        // SSL 2 is no longer supported, but chosen deliberately -> error
++       // SSL 2 is currently unsupported protocol
 +        sslContext->ctx = nullptr;
-+        unsupportedProtocol = true;
++        unsupportedProtocolVersion = true;
 +    } else {
-+        // The ssl options will actually control the supported methods
++        // The supported methods are actually controlled based on the ssl options
 +        sslContext->ctx = q_SSL_CTX_new(client ? q_TLS_client_method() : q_TLS_server_method());
 +    }
 +#else
      switch (sslContext->sslConfiguration.protocol()) {
      case QSsl::SslV2:
  #ifndef OPENSSL_NO_SSL2
-@@ -119,16 +130,23 @@ init_context:
+@@ -119,16 +130,27 @@ init_context:
  #endif
          break;
      }
@@ -190,15 +221,20 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcontext.cpp qtbase/src/network/ssl/qs
 +            if (q_OPENSSL_init_ssl(0, nullptr) == 1)
 +                goto init_context;
 +#endif
++        }
++        if (unsupportedProtocolVersion) {
++            sslContext->errorStr =  QSslSocket::tr("Error creating SSL context (%1)").arg(QSslSocket::tr("unsupported protocol"));
++        }
++        else 
++        {
++            sslContext->errorStr = QSslSocket::tr("Error creating SSL context (%1)").arg(QSslSocketBackendPrivate::getErrorsFromOpenSsl());
          }
- 
+-
 -        sslContext->errorStr = QSslSocket::tr("Error creating SSL context (%1)").arg(QSslSocketBackendPrivate::getErrorsFromOpenSsl());
-+        sslContext->errorStr = QSslSocket::tr("Error creating SSL context (%1)").arg(
-+            unsupportedProtocol ? QSslSocket::tr("unsupported protocol") : QSslSocketBackendPrivate::getErrorsFromOpenSsl());
          sslContext->errorCode = QSslError::UnspecifiedError;
          return sslContext;
      }
-@@ -140,7 +158,7 @@ init_context:
+@@ -140,7 +162,7 @@ init_context:
  #if OPENSSL_VERSION_NUMBER >= 0x10000000L
      // Tell OpenSSL to release memory early
      // http://www.openssl.org/docs/ssl/SSL_CTX_set_mode.html
@@ -207,7 +243,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcontext.cpp qtbase/src/network/ssl/qs
          q_SSL_CTX_set_mode(sslContext->ctx, SSL_MODE_RELEASE_BUFFERS);
  #endif
  
-@@ -172,13 +190,21 @@ init_context:
+@@ -172,13 +194,21 @@ init_context:
          if (caCertificate.expiryDate() < QDateTime::currentDateTime()) {
              expiredCerts.append(caCertificate);
          } else {
@@ -229,7 +265,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcontext.cpp qtbase/src/network/ssl/qs
      }
  
      if (QSslSocketPrivate::s_loadRootCertsOnDemand && allowRootCertOnDemandLoading) {
-@@ -189,7 +215,11 @@ init_context:
+@@ -189,7 +219,11 @@ init_context:
      }
  
      // Register a custom callback to get all verification errors.
@@ -244,6 +280,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslcontext.cpp qtbase/src/network/ssl/qs
 diff -rupN qtbase.orig/src/network/ssl/qsslkey.cpp qtbase/src/network/ssl/qsslkey.cpp
 --- qtbase.orig/src/network/ssl/qsslkey.cpp	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/qsslkey.cpp	2021-09-13 14:06:19.299055315 +0000
+
 @@ -348,9 +348,12 @@ int QSslKey::length() const
  {
      if (d->isNull || d->algorithm == QSsl::Opaque)
@@ -261,6 +298,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslkey.cpp qtbase/src/network/ssl/qsslke
 diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network/ssl/qsslsocket_openssl.cpp
 --- qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/qsslsocket_openssl.cpp	2021-10-25 15:10:09.911183797 +0000
+
 @@ -92,7 +92,11 @@ QT_BEGIN_NAMESPACE
  bool QSslSocketPrivate::s_libraryLoaded = false;
  bool QSslSocketPrivate::s_loadedCiphersAndCerts = false;
@@ -283,7 +321,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  QString QSslSocketBackendPrivate::getErrorsFromOpenSsl()
  {
      QString errorString;
-@@ -170,6 +174,7 @@ QString QSslSocketBackendPrivate::getErr
+@@ -170,6 +174,7 @@ QString QSslSocketBackendPrivate::getErrorsFromOpenSsl()
      return errorString;
  }
  
@@ -300,7 +338,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  QSslSocketBackendPrivate::QSslSocketBackendPrivate()
      : ssl(0),
        readBio(0),
-@@ -236,9 +241,12 @@ QSslCipher QSslSocketBackendPrivate::QSs
+@@ -236,9 +241,12 @@ QSslCipher QSslSocketBackendPrivate::QSslCipher_from_SSL_CIPHER(SSL_CIPHER *ciph
          if (descriptionList.at(4).startsWith(QLatin1String("Enc=")))
              ciph.d->encryptionMethod = descriptionList.at(4).mid(4);
          ciph.d->exportable = (descriptionList.size() > 6 && descriptionList.at(6) == QLatin1String("export"));
@@ -314,7 +352,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  
      }
      return ciph;
-@@ -357,7 +365,7 @@ bool QSslSocketBackendPrivate::initSslCo
+@@ -357,7 +365,7 @@ bool QSslSocketBackendPrivate::initSslContext()
          configuration.protocol == QSsl::TlsV1_2 ||
          configuration.protocol == QSsl::SecureProtocols ||
          configuration.protocol == QSsl::AnyProtocol) &&
@@ -323,7 +361,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
          // Set server hostname on TLS extension. RFC4366 section 3.1 requires it in ACE format.
          QString tlsHostName = verificationPeerName.isEmpty() ? q->peerName() : verificationPeerName;
          if (tlsHostName.isEmpty())
-@@ -411,9 +419,11 @@ void QSslSocketBackendPrivate::destroySs
+@@ -411,9 +419,11 @@ void QSslSocketBackendPrivate::destroySslContext()
  */
  void QSslSocketPrivate::deinitialize()
  {
@@ -335,7 +373,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  }
  
  /*!
-@@ -432,21 +442,29 @@ bool QSslSocketPrivate::ensureLibraryLoa
+@@ -432,21 +442,29 @@ bool QSslSocketPrivate::ensureLibraryLoaded()
  {
      if (!q_resolveOpenSslSymbols())
          return false;
@@ -367,7 +405,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
          // Initialize OpenSSL's random seed.
          if (!q_RAND_status()) {
              struct {
-@@ -474,13 +492,27 @@ bool QSslSocketPrivate::ensureLibraryLoa
+@@ -474,13 +492,27 @@ bool QSslSocketPrivate::ensureLibraryLoaded()
              if (!attempts)
                  return false;
          }
@@ -395,7 +433,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
      if (s_loadedCiphersAndCerts)
          return;
      s_loadedCiphersAndCerts = true;
-@@ -575,7 +607,13 @@ void QSslSocketPrivate::ensureInitialize
+@@ -575,7 +607,13 @@ void QSslSocketPrivate::ensureInitialized()
  
  long QSslSocketPrivate::sslLibraryVersionNumber()
  {
@@ -409,7 +447,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  }
  
  QString QSslSocketPrivate::sslLibraryVersionString()
-@@ -583,7 +621,12 @@ QString QSslSocketPrivate::sslLibraryVer
+@@ -583,7 +621,12 @@ QString QSslSocketPrivate::sslLibraryVersionString()
      if (!supportsSsl())
          return QString();
  
@@ -422,7 +460,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
      if (!versionString)
          return QString();
  
-@@ -598,7 +641,11 @@ QString QSslSocketPrivate::sslLibraryVer
+@@ -598,7 +641,11 @@ QString QSslSocketPrivate::sslLibraryVersionString()
  */
  void QSslSocketPrivate::resetDefaultCiphers()
  {
@@ -434,7 +472,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
      SSL *mySsl = q_SSL_new(myCtx);
  
      QList<QSslCipher> ciphers;
-@@ -606,7 +653,10 @@ void QSslSocketPrivate::resetDefaultCiph
+@@ -606,7 +653,10 @@ void QSslSocketPrivate::resetDefaultCiphers()
      STACK_OF(SSL_CIPHER) *supportedCiphers = q_SSL_get_ciphers(mySsl);
      for (int i = 0; i < q_sk_SSL_CIPHER_num(supportedCiphers); ++i) {
          if (SSL_CIPHER *cipher = q_sk_SSL_CIPHER_value(supportedCiphers, i)) {
@@ -446,7 +484,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
                  QSslCipher ciph = QSslSocketBackendPrivate::QSslCipher_from_SSL_CIPHER(cipher);
                  if (!ciph.isNull()) {
                      if (!ciph.name().toLower().startsWith(QLatin1String("adh")))
-@@ -1426,8 +1476,13 @@ void QSslSocketBackendPrivate::continueH
+@@ -1426,8 +1476,13 @@ void QSslSocketBackendPrivate::continueHandshake()
      if (readBufferMaxSize)
          plainSocket->setReadBufferSize(readBufferMaxSize);
  
@@ -460,7 +498,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  
  #ifdef QT_DECRYPT_SSL_TRAFFIC
      if (ssl->session && ssl->s3) {
-@@ -1592,7 +1647,11 @@ QList<QSslError> QSslSocketBackendPrivat
+@@ -1592,7 +1647,11 @@ QList<QSslError> QSslSocketBackendPrivate::verify(QList<QSslCertificate> certifi
      // Build the chain of intermediate certificates
      STACK_OF(X509) *intermediates = 0;
      if (certificateChain.length() > 1) {
@@ -472,7 +510,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
  
          if (!intermediates) {
              q_X509_STORE_free(certStore);
-@@ -1606,7 +1665,9 @@ QList<QSslError> QSslSocketBackendPrivat
+@@ -1606,7 +1665,9 @@ QList<QSslError> QSslSocketBackendPrivate::verify(QList<QSslCertificate> certifi
                  first = false;
                  continue;
              }
@@ -483,7 +521,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
              q_sk_push( (_STACK *)intermediates, reinterpret_cast<X509 *>(cert.handle()));
  #else
              q_sk_push( (STACK *)intermediates, reinterpret_cast<char *>(cert.handle()));
-@@ -1634,7 +1695,9 @@ QList<QSslError> QSslSocketBackendPrivat
+@@ -1634,7 +1695,9 @@ QList<QSslError> QSslSocketBackendPrivate::verify(QList<QSslCertificate> certifi
      (void) q_X509_verify_cert(storeContext);
  
      q_X509_STORE_CTX_free(storeContext);
@@ -497,6 +535,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl.cpp qtbase/src/network
 diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_p.h qtbase/src/network/ssl/qsslsocket_openssl_p.h
 --- qtbase.orig/src/network/ssl/qsslsocket_openssl_p.h	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/qsslsocket_openssl_p.h	2021-09-10 17:56:07.922642746 +0000
+
 @@ -101,7 +101,9 @@
  #include <openssl/tls1.h>
  #endif
@@ -521,6 +560,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_p.h qtbase/src/network
 diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src/network/ssl/qsslsocket_openssl_symbols.cpp
 --- qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/qsslsocket_openssl_symbols.cpp	2021-10-27 14:50:15.455897098 +0000
+
 @@ -118,21 +118,34 @@ QT_BEGIN_NAMESPACE
  DEFINEFUNC3(void *, ASN1_dup, i2d_of_void *a, a, d2i_of_void *b, b, char *c, c, return 0, return)
  #endif
@@ -562,7 +602,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC(void, DSA_free, DSA *a, a, return, DUMMYARG)
  #if  OPENSSL_VERSION_NUMBER < 0x00908000L
  DEFINEFUNC3(X509 *, d2i_X509, X509 **a, a, unsigned char **b, b, long c, c, return 0, return)
-@@ -141,7 +154,6 @@ DEFINEFUNC3(X509 *, d2i_X509, X509 **a,
+@@ -141,7 +154,6 @@ DEFINEFUNC3(X509 *, d2i_X509, X509 **a, a, const unsigned char **b, b, long c, c
  #endif
  DEFINEFUNC2(char *, ERR_error_string, unsigned long a, a, char *b, b, return 0, return)
  DEFINEFUNC(unsigned long, ERR_get_error, DUMMYARG, DUMMYARG, return 0, return)
@@ -570,7 +610,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC(const EVP_CIPHER *, EVP_des_ede3_cbc, DUMMYARG, DUMMYARG, return 0, return)
  DEFINEFUNC3(int, EVP_PKEY_assign, EVP_PKEY *a, a, int b, b, char *c, c, return -1, return)
  DEFINEFUNC2(int, EVP_PKEY_set1_RSA, EVP_PKEY *a, a, RSA *b, b, return -1, return)
-@@ -174,18 +186,30 @@ DEFINEFUNC2(int, PEM_write_bio_RSA_PUBKE
+@@ -174,18 +186,30 @@ DEFINEFUNC2(int, PEM_write_bio_RSA_PUBKEY, BIO *a, a, RSA *b, b, return 0, retur
  DEFINEFUNC2(void, RAND_seed, const void *a, a, int b, b, return, DUMMYARG)
  DEFINEFUNC(int, RAND_status, void, DUMMYARG, return -1, return)
  DEFINEFUNC(void, RSA_free, RSA *a, a, return, DUMMYARG)
@@ -604,7 +644,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  #endif
  DEFINEFUNC(int, SSL_accept, SSL *a, a, return -1, return)
  DEFINEFUNC(int, SSL_clear, SSL *a, a, return -1, return)
-@@ -234,8 +258,10 @@ DEFINEFUNC(long, SSL_get_verify_result,
+@@ -234,8 +258,10 @@ DEFINEFUNC(long, SSL_get_verify_result, const SSL *a, a, return -1, return)
  #else
  DEFINEFUNC(long, SSL_get_verify_result, SSL *a, a, return -1, return)
  #endif
@@ -615,7 +655,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC(SSL *, SSL_new, SSL_CTX *a, a, return 0, return)
  #if OPENSSL_VERSION_NUMBER >= 0x0090806fL && !defined(OPENSSL_NO_TLSEXT)
  DEFINEFUNC4(long, SSL_ctrl, SSL *a, a, int cmd, cmd, long larg, larg, void *parg, parg, return -1, return)
-@@ -249,6 +275,34 @@ DEFINEFUNC2(int, SSL_set_session, SSL* t
+@@ -249,6 +275,34 @@ DEFINEFUNC2(int, SSL_set_session, SSL* to, to, SSL_SESSION *session, session, re
  DEFINEFUNC(void, SSL_SESSION_free, SSL_SESSION *ses, ses, return, DUMMYARG)
  DEFINEFUNC(SSL_SESSION*, SSL_get1_session, SSL *ssl, ssl, return 0, return)
  DEFINEFUNC(SSL_SESSION*, SSL_get_session, const SSL *ssl, ssl, return 0, return)
@@ -650,7 +690,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  #if OPENSSL_VERSION_NUMBER >= 0x10000000L
  #ifndef OPENSSL_NO_SSL2
  DEFINEFUNC(const SSL_METHOD *, SSLv2_client_method, DUMMYARG, DUMMYARG, return 0, return)
-@@ -280,6 +334,7 @@ DEFINEFUNC(SSL_METHOD *, SSLv3_server_me
+@@ -280,6 +334,7 @@ DEFINEFUNC(SSL_METHOD *, SSLv3_server_method, DUMMYARG, DUMMYARG, return 0, retu
  DEFINEFUNC(SSL_METHOD *, SSLv23_server_method, DUMMYARG, DUMMYARG, return 0, return)
  DEFINEFUNC(SSL_METHOD *, TLSv1_server_method, DUMMYARG, DUMMYARG, return 0, return)
  #endif
@@ -658,7 +698,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC3(int, SSL_write, SSL *a, a, const void *b, b, int c, c, return -1, return)
  DEFINEFUNC2(int, X509_cmp, X509 *a, a, X509 *b, b, return -1, return)
  #ifndef SSLEAY_MACROS
-@@ -302,6 +357,20 @@ DEFINEFUNC2(int, ASN1_STRING_print, BIO
+@@ -302,6 +357,19 @@ DEFINEFUNC2(int, ASN1_STRING_print, BIO *a, a, const ASN1_STRING *b, b, return 0
  #else
  DEFINEFUNC2(int, ASN1_STRING_print, BIO *a, a, ASN1_STRING *b, b, return 0, return)
  #endif
@@ -666,7 +706,6 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
 +DEFINEFUNC(EVP_PKEY *, X509_get_pubkey, X509 *a, a, return 0, return)
 +DEFINEFUNC(ASN1_INTEGER *, X509_get_serialNumber, X509* a, a, return 0, return)
 +DEFINEFUNC(int, EVP_PKEY_base_id, EVP_PKEY *a, a, return NID_undef, return)
-+//DEFINEFUNC(X509_PUBKEY *, X509_get_X509_PUBKEY, X509 *a, a, return 0, return)
 +DEFINEFUNC(ASN1_TIME *, X509_getm_notAfter, X509 *a, a, return 0, return)
 +DEFINEFUNC(ASN1_TIME *, X509_getm_notBefore, X509 *a, a, return 0, return)
 +DEFINEFUNC(int, RSA_bits, RSA *a, a, return 0, return)
@@ -679,7 +718,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC(X509_NAME *, X509_get_issuer_name, X509 *a, a, return 0, return)
  DEFINEFUNC(X509_NAME *, X509_get_subject_name, X509 *a, a, return 0, return)
  DEFINEFUNC(int, X509_verify_cert, X509_STORE_CTX *a, a, return -1, return)
-@@ -319,7 +388,11 @@ DEFINEFUNC2(int, X509_STORE_CTX_set_purp
+@@ -319,7 +387,11 @@ DEFINEFUNC2(int, X509_STORE_CTX_set_purpose, X509_STORE_CTX *a, a, int b, b, ret
  DEFINEFUNC(int, X509_STORE_CTX_get_error, X509_STORE_CTX *a, a, return -1, return)
  DEFINEFUNC(int, X509_STORE_CTX_get_error_depth, X509_STORE_CTX *a, a, return -1, return)
  DEFINEFUNC(X509 *, X509_STORE_CTX_get_current_cert, X509_STORE_CTX *a, a, return 0, return)
@@ -691,7 +730,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  DEFINEFUNC(X509_STORE_CTX *, X509_STORE_CTX_new, DUMMYARG, DUMMYARG, return 0, return)
  #ifdef SSLEAY_MACROS
  DEFINEFUNC2(int, i2d_DSAPrivateKey, const DSA *a, a, unsigned char **b, b, return -1, return)
-@@ -327,11 +400,23 @@ DEFINEFUNC2(int, i2d_RSAPrivateKey, cons
+@@ -327,11 +399,23 @@ DEFINEFUNC2(int, i2d_RSAPrivateKey, const RSA *a, a, unsigned char **b, b, retur
  DEFINEFUNC3(RSA *, d2i_RSAPrivateKey, RSA **a, a, unsigned char **b, b, long c, c, return 0, return)
  DEFINEFUNC3(DSA *, d2i_DSAPrivateKey, DSA **a, a, unsigned char **b, b, long c, c, return 0, return)
  #endif
@@ -716,7 +755,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
  
  #define RESOLVEFUNC(func) \
      if (!(_q_##func = _q_PTR_##func(libs.first->resolve(#func)))     \
-@@ -617,8 +702,12 @@ bool q_resolveOpenSslSymbols()
+@@ -617,7 +701,11 @@ bool q_resolveOpenSslSymbols()
      static bool symbolsResolved = false;
      static bool triedToResolveSymbols = false;
  #ifndef QT_NO_THREAD
@@ -724,12 +763,11 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
 +    QMutexLocker locker(QMutexPool::globalInstanceGet((void *)&q_OPENSSL_init_ssl));
 +#else
      QMutexLocker locker(QMutexPool::globalInstanceGet((void *)&q_SSL_library_init));
- #endif
 +#endif
+ #endif
      if (symbolsResolved)
          return true;
-     if (triedToResolveSymbols)
-@@ -638,7 +727,15 @@ bool q_resolveOpenSslSymbols()
+@@ -638,7 +726,15 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(ASN1_dup)
  #endif
      RESOLVEFUNC(ASN1_INTEGER_get)
@@ -745,7 +783,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(ASN1_STRING_length)
      RESOLVEFUNC(ASN1_STRING_to_UTF8)
      RESOLVEFUNC(BIO_ctrl)
-@@ -650,13 +747,9 @@ bool q_resolveOpenSslSymbols()
+@@ -650,13 +746,9 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(BIO_write)
      RESOLVEFUNC(BN_num_bits)
      RESOLVEFUNC(CRYPTO_free)
@@ -759,7 +797,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(EVP_des_ede3_cbc)
      RESOLVEFUNC(EVP_PKEY_assign)
      RESOLVEFUNC(EVP_PKEY_set1_RSA)
-@@ -686,12 +779,23 @@ bool q_resolveOpenSslSymbols()
+@@ -686,12 +778,23 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(RAND_seed)
      RESOLVEFUNC(RAND_status)
      RESOLVEFUNC(RSA_free)
@@ -783,7 +821,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(SSL_CIPHER_description)
      RESOLVEFUNC(SSL_CTX_check_private_key)
      RESOLVEFUNC(SSL_CTX_ctrl)
-@@ -716,8 +820,10 @@ bool q_resolveOpenSslSymbols()
+@@ -716,8 +819,10 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(SSL_get_peer_cert_chain)
      RESOLVEFUNC(SSL_get_peer_certificate)
      RESOLVEFUNC(SSL_get_verify_result)
@@ -794,7 +832,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(SSL_new)
  #if OPENSSL_VERSION_NUMBER >= 0x0090806fL && !defined(OPENSSL_NO_TLSEXT)
      RESOLVEFUNC(SSL_ctrl)
-@@ -732,13 +838,14 @@ bool q_resolveOpenSslSymbols()
+@@ -732,13 +837,14 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(SSL_get1_session)
      RESOLVEFUNC(SSL_get_session)
      RESOLVEFUNC(SSL_write)
@@ -810,7 +848,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(TLSv1_1_client_method)
      RESOLVEFUNC(TLSv1_2_client_method)
  #endif
-@@ -748,10 +855,11 @@ bool q_resolveOpenSslSymbols()
+@@ -748,9 +854,10 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(SSLv3_server_method)
      RESOLVEFUNC(SSLv23_server_method)
      RESOLVEFUNC(TLSv1_server_method)
@@ -818,12 +856,11 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
 +#if OPENSSL_VERSION_NUMBER < 0x10001000L
      RESOLVEFUNC(TLSv1_1_server_method)
      RESOLVEFUNC(TLSv1_2_server_method)
- #endif
 +#endif
+ #endif
      RESOLVEFUNC(X509_NAME_entry_count)
      RESOLVEFUNC(X509_NAME_get_entry)
-     RESOLVEFUNC(X509_NAME_ENTRY_get_data)
-@@ -767,7 +875,11 @@ bool q_resolveOpenSslSymbols()
+@@ -767,7 +874,11 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(X509_STORE_CTX_get_error)
      RESOLVEFUNC(X509_STORE_CTX_get_error_depth)
      RESOLVEFUNC(X509_STORE_CTX_get_current_cert)
@@ -835,7 +872,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(X509_cmp)
  #ifndef SSLEAY_MACROS
      RESOLVEFUNC(X509_dup)
-@@ -785,6 +897,36 @@ bool q_resolveOpenSslSymbols()
+@@ -785,6 +896,36 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(BASIC_CONSTRAINTS_free)
      RESOLVEFUNC(AUTHORITY_KEYID_free)
      RESOLVEFUNC(ASN1_STRING_print)
@@ -860,11 +897,11 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
 +    RESOLVEFUNC(OpenSSL_version_num)
 +    RESOLVEFUNC(OpenSSL_version)
 +    if (!_q_OpenSSL_version) {
-+        // Apparently, we were built with OpenSSL 1.1 enabled but are now using
-+        // a wrong library.
++        // This may be built with OpenSSL 1.1 but currently using
++        // a different library.
 +        delete libs.first;
 +        delete libs.second;
-+        qWarning("Incompatible version of OpenSSL");
++        qWarning("Incompatible OpenSSL version");
 +        return false;
 +    }
 +/*********** added for openssl 1.1 END ***********/
@@ -872,7 +909,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
      RESOLVEFUNC(X509_get_issuer_name)
      RESOLVEFUNC(X509_get_subject_name)
      RESOLVEFUNC(X509_verify_cert)
-@@ -796,11 +938,13 @@ bool q_resolveOpenSslSymbols()
+@@ -796,11 +937,13 @@ bool q_resolveOpenSslSymbols()
      RESOLVEFUNC(d2i_DSAPrivateKey)
      RESOLVEFUNC(d2i_RSAPrivateKey)
  #endif
@@ -890,6 +927,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols.cpp qtbase/src
 diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src/network/ssl/qsslsocket_openssl_symbols_p.h
 --- qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/qsslsocket_openssl_symbols_p.h	2021-10-25 20:07:55.774223789 +0000
+
 @@ -67,7 +67,7 @@
  //
  // We mean it.
@@ -939,7 +977,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  void q_DSA_free(DSA *a);
  #if OPENSSL_VERSION_NUMBER >= 0x00908000L
  // 0.9.8 broke SC and BC by changing this function's signature.
-@@ -240,7 +256,6 @@ X509 *q_d2i_X509(X509 **a, unsigned char
+@@ -240,7 +256,6 @@ X509 *q_d2i_X509(X509 **a, unsigned char **b, long c);
  #endif
  char *q_ERR_error_string(unsigned long a, char *b);
  unsigned long q_ERR_get_error();
@@ -947,7 +985,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  const EVP_CIPHER *q_EVP_des_ede3_cbc();
  int q_EVP_PKEY_assign(EVP_PKEY *a, int b, char *c);
  Q_AUTOTEST_EXPORT int q_EVP_PKEY_set1_RSA(EVP_PKEY *a, RSA *b);
-@@ -276,18 +291,29 @@ int q_PEM_write_bio_RSA_PUBKEY(BIO *a, R
+@@ -276,18 +291,29 @@ int q_PEM_write_bio_RSA_PUBKEY(BIO *a, RSA *b);
  void q_RAND_seed(const void *a, int b);
  int q_RAND_status();
  void q_RSA_free(RSA *a);
@@ -980,7 +1018,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  #endif
  int q_SSL_accept(SSL *a);
  int q_SSL_clear(SSL *a);
-@@ -336,8 +362,21 @@ long q_SSL_get_verify_result(const SSL *
+@@ -336,8 +362,14 @@ long q_SSL_get_verify_result(const SSL *a);
  #else
  long q_SSL_get_verify_result(SSL *a);
  #endif
@@ -988,13 +1026,6 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
 +int q_OPENSSL_init_ssl(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings);
 +# define q_SSL_load_error_strings() q_OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS \
 +                                                       | OPENSSL_INIT_LOAD_CRYPTO_STRINGS, NULL)
-+/*
-+void q_SSL_load_error_strings() {
-+    q_OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS | \
-+		       OPENSSL_INIT_LOAD_CRYPTO_STRINGS, NULL);
-+}
-+*/
-+
 +#else
  int q_SSL_library_init();
  void q_SSL_load_error_strings();
@@ -1002,7 +1033,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  SSL *q_SSL_new(SSL_CTX *a);
  #if OPENSSL_VERSION_NUMBER >= 0x0090806fL && !defined(OPENSSL_NO_TLSEXT)
  long q_SSL_ctrl(SSL *ssl,int cmd, long larg, void *parg);
-@@ -352,18 +391,20 @@ void q_SSL_SESSION_free(SSL_SESSION *ses
+@@ -352,18 +384,20 @@ void q_SSL_SESSION_free(SSL_SESSION *ses);
  SSL_SESSION *q_SSL_get1_session(SSL *ssl);
  SSL_SESSION *q_SSL_get_session(const SSL *ssl);
  #if OPENSSL_VERSION_NUMBER >= 0x10000000L
@@ -1027,7 +1058,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  #else
  SSL_METHOD *q_SSLv2_client_method();
  SSL_METHOD *q_SSLv3_client_method();
-@@ -406,6 +447,27 @@ int q_ASN1_STRING_print(BIO *a, ASN1_STR
+@@ -406,6 +440,27 @@ int q_ASN1_STRING_print(BIO *a, ASN1_STRING *b);
  #endif
  X509_NAME *q_X509_get_issuer_name(X509 *a);
  X509_NAME *q_X509_get_subject_name(X509 *a);
@@ -1055,7 +1086,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  int q_X509_verify_cert(X509_STORE_CTX *ctx);
  int q_X509_NAME_entry_count(X509_NAME *a);
  X509_NAME_ENTRY *q_X509_NAME_get_entry(X509_NAME *a,int b);
-@@ -423,7 +485,11 @@ int q_X509_STORE_CTX_set_purpose(X509_ST
+@@ -423,7 +478,11 @@ int q_X509_STORE_CTX_set_purpose(X509_STORE_CTX *ctx, int purpose);
  int q_X509_STORE_CTX_get_error(X509_STORE_CTX *ctx);
  int q_X509_STORE_CTX_get_error_depth(X509_STORE_CTX *ctx);
  X509 *q_X509_STORE_CTX_get_current_cert(X509_STORE_CTX *ctx);
@@ -1067,7 +1098,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  
  #define q_BIO_get_mem_data(b, pp) (int)q_BIO_ctrl(b,BIO_CTRL_INFO,0,(char *)pp)
  #define q_BIO_pending(b) (int)q_BIO_ctrl(b,BIO_CTRL_PENDING,0,NULL)
-@@ -445,10 +511,16 @@ DSA *q_d2i_DSAPrivateKey(DSA **a, unsign
+@@ -445,10 +504,16 @@ DSA *q_d2i_DSAPrivateKey(DSA **a, unsigned char **pp, long length);
  		PEM_ASN1_write_bio((int (*)(void*, unsigned char**))q_i2d_DSAPrivateKey,PEM_STRING_DSA,\
  			bp,(char *)x,enc,kstr,klen,cb,u)
  #endif
@@ -1085,7 +1116,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
  #define q_sk_GENERAL_NAME_num(st) q_SKM_sk_num(GENERAL_NAME, (st))
  #define q_sk_GENERAL_NAME_value(st, i) q_SKM_sk_value(GENERAL_NAME, (st), (i))
  #define q_sk_X509_num(st) q_SKM_sk_num(X509, (st))
-@@ -466,9 +538,12 @@ DSA *q_d2i_DSAPrivateKey(DSA **a, unsign
+@@ -466,9 +531,12 @@ DSA *q_d2i_DSAPrivateKey(DSA **a, unsigned char **pp, long length);
  #define q_OpenSSL_add_all_algorithms() q_OPENSSL_add_all_algorithms_conf()
  void q_OPENSSL_add_all_algorithms_noconf();
  void q_OPENSSL_add_all_algorithms_conf();
@@ -1101,7 +1132,7 @@ diff -rupN qtbase.orig/src/network/ssl/qsslsocket_openssl_symbols_p.h qtbase/src
 diff -rupN qtbase.orig/src/network/ssl/ssl.pri qtbase/src/network/ssl/ssl.pri
 --- qtbase.orig/src/network/ssl/ssl.pri	2021-08-20 13:39:53.861102797 +0000
 +++ qtbase/src/network/ssl/ssl.pri	2021-09-03 14:55:26.846253323 +0000
-@@ -36,7 +36,7 @@ android:!android-no-sdk: SOURCES += ssl/
+@@ -36,7 +36,7 @@ android:!android-no-sdk: SOURCES += ssl/qsslsocket_openssl_android.cpp
      #   - also needs -lUser32 -lAdvapi32 -lGdi32 -lCrypt32
      #   - libs in <OPENSSL_DIR>\lib\VC\static
      #   - configure: -openssl -openssl-linked -I <OPENSSL_DIR>\include -L <OPENSSL_DIR>\lib\VC\static OPENSSL_LIBS="-lUser32 -lAdvapi32 -lGdi32" OPENSSL_LIBS_DEBUG="-lssleay32MDd -llibeay32MDd" OPENSSL_LIBS_RELEASE="-lssleay32MD -llibeay32MD"
@@ -1110,7 +1141,7 @@ diff -rupN qtbase.orig/src/network/ssl/ssl.pri qtbase/src/network/ssl/ssl.pri
      CONFIG(debug, debug|release) {
          LIBS_PRIVATE += $$OPENSSL_LIBS_DEBUG
      } else {
-@@ -44,6 +44,6 @@ android:!android-no-sdk: SOURCES += ssl/
+@@ -44,6 +44,6 @@ android:!android-no-sdk: SOURCES += ssl/qsslsocket_openssl_android.cpp
      }
  
      QMAKE_CXXFLAGS += $$OPENSSL_CFLAGS
